@@ -52,6 +52,50 @@ uses a separate public OAuth application with device authorization enabled.
 
 ### Link a Linux machine
 
+Use the [Linux release](https://github.com/rasyidrafi/orca-deployment/releases/latest)
+on a fresh VPS with systemd, glibc 2.28+, Bash, curl, tar, gzip and sha256sum.
+Run as your normal SSH user. The installer selects AMD64 or ARM64 and checks
+the download against the SHA-256 digest embedded in the release installer.
+
+```bash
+curl -fsSL https://github.com/rasyidrafi/orca-deployment/releases/latest/download/install.sh | bash && ~/.local/bin/orca-connect
+```
+
+Approve the displayed device code with the configured owner account and
+refresh [Orca Web](https://orca.r45.qzz.io/). Machines appear in Orca's
+registry. The T3 Code registry is separate. The server runs with your Linux
+user's permissions. Install Git and any coding agents you need on the VPS.
+
+The package includes the matching official Orca server, its Node runtime,
+cloudflared and the gateway. It creates three systemd user services and tries
+to enable lingering for startup at boot. If your host requires administrator
+approval, run `sudo loginctl enable-linger "$USER"`. No inbound firewall rules
+are needed. Ports 6768 and 6770 must be free on loopback.
+
+Add `~/.local/bin` to PATH for short commands. Use `orca-connect status`,
+`logs`, `start`, `stop`, `restart` or `unlink`. Reinstall and run
+`orca-connect restart` to load a newer bundle. Machine identity and project
+data live outside the versioned install. The installer preserves existing
+`orca` and `orca-ide` commands and refuses to replace a legacy connector.
+The bundled CLI always lives at
+`~/.local/share/orca-connect/current/server/bin/orca-ide`.
+
+### Build the Linux release
+
+Update the version and pinned upstream asset digests in
+`connect/release/build.sh`, then run the following from the repository root
+on Linux AMD64. Publish the four files from `dist/connect-release` under
+the corresponding `v<version>` tag. The source installer is a template.
+
+```bash
+connect/release/build.sh
+docker run --rm --network none -e HOME=/tmp/orca-test \
+  -v "$PWD/dist/connect-release:/release:ro" \
+  -v "$PWD/connect/release/smoke.sh:/smoke:ro" debian:bookworm-slim bash /smoke
+```
+
+### Manual setup from source
+
 Install Node 24+, cloudflared and the matching Orca server package. Run
 `orca-ide serve --supervise --no-pairing --bind 127.0.0.1 --port 6768 --refuse-public`
 under a service manager. With ~/.local/bin on PATH, run the following from the repo.

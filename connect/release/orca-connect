@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+app="$HOME/.local/share/orca-connect/current"
+config="$HOME/.config/orca-connect"
+units="$HOME/.config/systemd/user"
+services=(orca-connect-server.service orca-connect.service orca-connect-tunnel.service)
+export ORCA_CLI="$app/server/bin/orca-ide"
+export ORCA_ENDPOINT=ws://127.0.0.1:6768
+cli() { "$app/node" "$app/cli.mjs" "$@"; }
+ctl() { systemctl --user "$@"; }
+fail() { echo "orca-connect: $*" >&2; exit 1; }
+usage() {
+  echo 'Usage: orca-connect [link|login|status|start|stop|restart|logs|unlink|--version]'
+  echo 'Run without arguments to sign in, register this machine and start Orca.'
+}
+[[ $# -le 1 ]] || { usage; exit 1; }
+case ${1:-link} in
+  --version|-v) cat "$app/VERSION" "$app/server/VERSION"; exit ;;
+  --help|-h|help) usage; exit ;;
+  login) cli login; exit ;;
+  link|status|start|stop|restart|logs|unlink) ;;
+  *) usage; exit 1 ;;
+esac
+ctl show-environment >/dev/null || fail 'A systemd user session is required. Log in directly with SSH as the VPS user.'
+for service in "${services[@]}"; do
+  if [[ -e $units/$service ]] && ! grep -qx '# Managed by Orca Connect' "$units/$service"; then
+    fail "Existing $service detected. Refusing to change unmanaged services."
+  fi
+done
+write_unit() {
+  local file="$units/$1" command=$2 after=$3
+  {
+    echo '# Managed by Orca Connect'
+    echo '[Unit]'
+    echo "Description=Orca Connect ($1)"
+    echo "After=$after"
+    echo '[Service]'
+    if [[ $1 == orca-connect.service ]]; then
+      echo 'EnvironmentFile=%h/.config/orca-connect/agent.env'
+    fi
+    echo "ExecStart=%h/.local/share/orca-connect/current/$command"
+    echo 'Restart=always'
+    echo 'RestartSec=5'
+    echo 'UMask=0077'
+    echo '[Install]'
+    echo 'WantedBy=default.target'
+  } > "$file.tmp"
+  mv "$file.tmp" "$file"
+}
+linked() { [[ -s $config/agent.env && -s $config/tunnel ]]; }
+case ${1:-link} in
+  status) ctl status --no-pager --lines=0 "${services[@]}"; exit ;;
+  logs) journalctl --user -f -u "${services[0]}" -u "${services[1]}" -u "${services[2]}"; exit ;;
+  stop) ctl stop "${services[@]}"; exit ;;
+  start|restart) linked || fail 'Run orca-connect first.'; ctl "$1" "${services[@]}"; exit ;;
+  unlink)
+    linked || fail 'This machine is not linked.'
+    cli unlink
+    ctl disable --now "${services[@]}"
+    exit ;;
+esac
+mkdir -p "$units"
+if ! ctl is-active --quiet "${services[0]}"; then
+  "$app/node" --input-type=module <<'JS'
+import { createServer } from 'node:net'
+for (const port of [6768, 6770]) {
+  const server = createServer()
+  server.on('error', () => { console.error('Cannot bind 127.0.0.1:' + port + '. Check for another Orca installation.'); process.exitCode = 1 })
+  server.listen(port, '127.0.0.1', () => server.close())
+}
+JS
+fi
+if ! linked; then cli connect; fi
+write_unit "${services[0]}" 'server/bin/orca-ide serve --supervise --no-pairing --port 6768 --bind 127.0.0.1 --refuse-public' network.target
+write_unit "${services[1]}" 'node %h/.local/share/orca-connect/current/server.mjs' "${services[0]}"
+write_unit "${services[2]}" 'cloudflared tunnel --no-autoupdate run --token-file %h/.config/orca-connect/tunnel' "${services[1]}"
+ctl daemon-reload
+ctl enable --now "${services[@]}"
+if [[ $(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null || true) != yes ]]; then
+  loginctl enable-linger "$(id -u)" || echo "For startup after reboot, ask an administrator to run sudo loginctl enable-linger $(id -un)" >&2
+fi
+echo 'Checking server and tunnel...'
+cli ready

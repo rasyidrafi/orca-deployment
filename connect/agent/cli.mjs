@@ -120,6 +120,37 @@ async function link() {
   await save('agent.env', Object.entries(env).map(([key, value]) => `${key}=${JSON.stringify(value)}`).join('\n') + '\n')
   console.log(`Linked ${hostname()} at ${result.origin}`)
 }
+async function connect() {
+  if (!process.env.ORCA_ACCESS_TOKEN && !await read('tokens.json')) await login()
+  try { await link() } catch (err) {
+    if (process.env.ORCA_ACCESS_TOKEN || !['invalid_grant', 'invalid_token'].includes(err.oauthError) &&
+        !['Login expired; run login again', 'Request failed (401)'].includes(err.message)) throw err
+    await login()
+    await link()
+  }
+}
+async function ready() {
+  const env = await read('agent.env')
+  const origin = JSON.parse(env.match(/^MACHINE_ORIGIN=(.+)$/m)[1])
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      const response = await fetch(origin + '/session', {
+        headers: { Origin: 'https://orca.r45.qzz.io' }, signal: AbortSignal.timeout(3000)
+      })
+      if (response.status === 401 && response.headers.get('access-control-allow-origin') === 'https://orca.r45.qzz.io') {
+        const { createConnection } = await import('node:net')
+        await new Promise((resolve, reject) => {
+          const socket = createConnection(6768, '127.0.0.1', () => { socket.destroy(); resolve() })
+          socket.once('error', reject)
+        })
+        console.log('Online. Open https://orca.r45.qzz.io/ to access this machine.')
+        return
+      }
+    } catch { /* DNS and the tunnel can take a few seconds to become available. */ }
+    await delay(2000)
+  }
+  throw Error('Machine registered but not reachable yet. Check orca-connect status and orca-connect logs.')
+}
 async function unlink() {
   const id = await read('id')
   if (!id) throw Error('This machine has no local ID')
@@ -130,9 +161,9 @@ async function unlink() {
 }
 try {
   const command = process.argv[2]
-  if (process.argv.length !== 3 || !['login', 'link', 'unlink'].includes(command)) throw Error('Usage: cli.mjs <login|link|unlink>')
+  if (process.argv.length !== 3 || !['login', 'link', 'unlink', 'connect', 'ready'].includes(command)) throw Error('Usage: cli.mjs <login|link|unlink>')
   await init()
-  await ({ login, link, unlink })[command]()
+  await ({ login, link, unlink, connect, ready })[command]()
 } catch (err) {
   console.error(`orca-connect: ${err.message}`)
   process.exitCode = 1
