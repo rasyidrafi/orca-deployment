@@ -115,7 +115,7 @@ async function link() {
   const cli = await orcaCli()
   const result = await request('link', id)
   if (result.id !== id || typeof result.secret !== 'string' || !result.secret || typeof result.tunnelToken !== 'string' || !result.tunnelToken || typeof result.origin !== 'string' || new URL(result.origin).origin !== result.origin || new URL(result.origin).protocol !== 'https:') throw Error('Invalid link response')
-  const env = { MACHINE_ID: id, MACHINE_SECRET: result.secret, MACHINE_ORIGIN: result.origin, WEB_ORIGIN: 'https://orca.r45.qzz.io', ORCA_CLI: cli, ORCA_ENDPOINT: process.env.ORCA_ENDPOINT || 'ws://127.0.0.1:6769' }
+  const env = { MACHINE_ID: id, MACHINE_SECRET: result.secret, MACHINE_ORIGIN: result.origin, WEB_ORIGIN: 'https://orca.r45.qzz.io', ORCA_CLI: cli, ORCA_ENDPOINT: process.env.ORCA_ENDPOINT || 'ws://127.0.0.1:6768' }
   await save('tunnel', result.tunnelToken)
   await save('agent.env', Object.entries(env).map(([key, value]) => `${key}=${JSON.stringify(value)}`).join('\n') + '\n')
   console.log(`Linked ${hostname()} at ${result.origin}`)

@@ -67,10 +67,10 @@ export async function provision(pool, ownerId, environmentId, name) {
     await request(cfg, `${tunnelPath}/configurations`, 'PUT', { config: { ingress: [{ hostname, service: 'http://127.0.0.1:6770' }, { service: 'http_status:404' }] } })
     const target = `${machine.tunnel_id}.cfargotunnel.com`
     if (!machine.dns_record_id) {
-      // Do not adopt or overwrite a record merely because its name matches.
+      // Recover only the CNAME targeting this machine's previously recorded tunnel.
       const existing = await request(cfg, `${dns}?name=${encodeURIComponent(hostname)}`)
-      if (existing.length) throw new Error('DNS hostname is already in use')
-      const record = await request(cfg, dns, 'POST', { type: 'CNAME', name: hostname, content: target, proxied: true })
+      if (existing.length && (existing.length !== 1 || existing[0].type !== 'CNAME' || existing[0].content !== target || !existing[0].proxied)) throw new Error('DNS hostname is already in use')
+      const record = existing[0] ?? await request(cfg, dns, 'POST', { type: 'CNAME', name: hostname, content: target, proxied: true })
       if (!record?.id) throw new Error('Cloudflare did not return a DNS record ID')
       machine.dns_record_id = record.id
       await client.query('UPDATE machines SET dns_record_id = $1 WHERE id = $2', [machine.dns_record_id, machine.id])
@@ -93,6 +93,11 @@ export async function unlink(pool, ownerId, environmentId) {
     const machine = rows[0]
     if (!machine) return
     const dns = `/zones/${cfg.zone}/dns_records`
+    if (!machine.dns_record_id && machine.tunnel_id) {
+      const hostname = new URL(machine.origin).hostname
+      const records = await request(cfg, `${dns}?name=${encodeURIComponent(hostname)}`)
+      machine.dns_record_id = records.find(r => r.type === 'CNAME' && r.content === `${machine.tunnel_id}.cfargotunnel.com`)?.id
+    }
     if (machine.dns_record_id) {
       const path = `${dns}/${encodeURIComponent(machine.dns_record_id)}`
       const record = await request(cfg, path, 'GET', undefined, true)

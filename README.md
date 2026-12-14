@@ -25,12 +25,42 @@ The root `.node-version` pins Node 24. Apply the variables to preview builds
 too if enabled. The script installs the pinned workspace itself. Pages
 publishes on pushes to master. See [Pages Git integration](https://developers.cloudflare.com/pages/get-started/git-integration/).
 
-Test the pages.dev URL first. It has its own browser storage, so a new
-pairing there is expected. Keep your device connected to Tailscale and use
-the runtime's private WSS pairing link. For cutover, add the original
-hostname under Pages Custom domains and replace its old tunnel route.
-Keep the private runtime and Tailscale Serve running. Reusing the original
-HTTPS origin lets the browser reuse its existing pairing.
+## Orca Connect
+
+Use [the production client](https://orca.r45.qzz.io/) for Google sign-in.
+Choose a machine after signing in. [Manage the connection](https://orca.r45.qzz.io/?connect)
+to switch machines or sign out. Manual pairing is also available.
+The pages.dev preview doesn't have production CORS access.
+
+The independent relay at `orca-relay.r45.qzz.io` runs on Bull. From
+`connect/server`, run `docker compose up -d --build` to deploy changes.
+Keep the three environment files private. `postgres.env` sets POSTGRES_USER
+and POSTGRES_PASSWORD. `tunnel.env` supplies TUNNEL_TOKEN for the relay
+ingress targeting `http://relay:8080`. `server.env` supplies DATABASE_URL,
+WEB_ORIGIN, CONNECT_ORIGIN, OWNER_ID, CLIENT_ID, CLIENT_SECRET, CLI_CLIENT_ID,
+CLERK_SECRET_KEY, CLERK_PUBLISHABLE_KEY, CLOUDFLARE_API_TOKEN,
+CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ZONE_ID and BASE_DOMAIN. The owner is
+the live Clerk subject. The web callback path is `/callback`. The CLI
+uses a separate public OAuth application with device authorization enabled.
+
+### Link a Linux machine
+
+Install Node 24+, cloudflared and the matching Orca server package. Run
+`orca-ide serve --supervise --no-pairing --bind 127.0.0.1 --port 6768 --refuse-public`
+under a service manager. With ~/.local/bin on PATH, run the following from the repo.
+
+```sh
+./connect/agent/install.sh
+orca-connect login
+orca-connect link
+```
+
+The CLI creates a persistent environment ID and stores credentials under
+`~/.config/orca-connect`. Link provisions the managed tunnel and DNS and
+starts two systemd user services. The authenticated gateway listens on
+127.0.0.1 port 6770. Set ORCA_ENDPOINT before linking for a different
+loopback WebSocket port. The browser connects directly to the machine's
+generated hostname. Run `orca-connect unlink` to remove that allocation.
 
 ## Build and update
 
