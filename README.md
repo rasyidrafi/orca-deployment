@@ -28,8 +28,8 @@ publishes on pushes to master. See [Pages Git integration](https://developers.cl
 ## Orca Connect
 
 Use [the production client](https://orca.r45.qzz.io/) for Google sign-in.
-Sign-in opens the last linked machine or the first available one. Open Settings → Remote Orca Servers
-to switch machines or sign out. Manual pairing is also available.
+Sign-in pairs the browser with all linked machines concurrently. Open Settings → Remote Orca Servers
+to see the paired hosts or sign out. Manual pairing is also available.
 The pages.dev preview doesn't have production CORS access.
 
 The independent relay at `orca-relay.r45.qzz.io` runs on Bull. From

@@ -1,94 +1,620 @@
+diff --git a/src/renderer/src/web/main.tsx b/src/renderer/src/web/main.tsx
+index 6e8b096..c12b64e 100644
+--- a/src/renderer/src/web/main.tsx
++++ b/src/renderer/src/web/main.tsx
+@@ -12,6 +12,7 @@ import {
+   readPairingInputFromLocation
+ } from './pairing/web-pairing'
+ import {
++  initializeManagedEnvironments,
+   createStoredWebRuntimeEnvironment,
+   readStoredWebRuntimeEnvironment,
+   saveStoredWebRuntimeEnvironment
+@@ -61,7 +62,7 @@ function WebRoot(): React.JSX.Element {
+       )
+       return true
+     }
+-    return startupDecision.kind === 'use-stored-environment'
++    return 'orcaConnect' in window || startupDecision.kind === 'use-stored-environment'
+   })
+ 
+   if (!hasEnvironment) {
+@@ -112,6 +113,7 @@ function WebRootBoundary(): React.JSX.Element {
+ void initWebDeviceKeySupport()
+   .catch((error: unknown) => console.warn('[web] Device key probe failed', error))
+   .finally(() => {
++    initializeManagedEnvironments()
+     ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
+       <I18nProvider>
+         <WebRootBoundary />
+diff --git a/src/renderer/src/web/pairing/web-runtime-environment.ts b/src/renderer/src/web/pairing/web-runtime-environment.ts
+index 8dd6fec..d0f163f 100644
+--- a/src/renderer/src/web/pairing/web-runtime-environment.ts
++++ b/src/renderer/src/web/pairing/web-runtime-environment.ts
+@@ -8,7 +8,7 @@ import {
+   type RuntimeHostDescriptor
+ } from '../../../../shared/remote-runtime/host-status/runtime-host-descriptor'
+ import { classifyRuntimeHostRePair } from '../../../../shared/remote-runtime/host-status/runtime-host-pairing-identity'
+-import type { WebPairingOffer } from './web-pairing'
++import { parseWebPairingInput, type WebPairingOffer } from './web-pairing'
+ import { readWebDeviceKeySupport } from '../runtime/security/web-device-key-support'
+ import { MIGRATED_DEVICE_TOKEN_PREFIX } from '../runtime/security/web-runtime-credential-source'
+ import { createNonSecureContextUuid as createBrowserUuid } from '../../../../shared/identifiers/non-secure-context-uuid'
+@@ -33,14 +33,67 @@ export type StoredWebRuntimeEnvironment = Omit<PublicKnownRuntimeEnvironment, 'e
+ 
+ const ENVIRONMENT_STORAGE_KEY = 'orca.web.runtimeEnvironment.v1'
+ 
++// Managed machine `id` uses localStorage key `orca.web.runtimeEnvironment.v1.web-${id}`.
++// The entry is absent for session-only pairings; callers must not assume a cookie
++// alone means that a usable pairing is stored in this browser.
++const managedStorageKey = (environmentId: string): string =>
++  `${ENVIRONMENT_STORAGE_KEY}.${environmentId}`
++
++export const managedEnvironments = new Map<string, StoredWebRuntimeEnvironment>()
++
++type ManagedMachine = { id: string; name: string; origin: string; pairingUrl?: string }
++
++function managedMachines(): ManagedMachine[] | null {
++  const connect = (window as unknown as { orcaConnect?: { machines?: ManagedMachine[] } })
++    .orcaConnect
++  return Array.isArray(connect?.machines) ? connect.machines : null
++}
++
++export function initializeManagedEnvironments(): void {
++  const machines = managedMachines()
++  if (!machines) return
++  managedEnvironments.clear()
++  for (const machine of machines) {
++    const id = `web-${machine.id}`
++    const candidate = readEnvironment(managedStorageKey(id))
++    const stored = candidate?.id === id ? candidate : null
++    if (machine.pairingUrl) {
++      const offer = parseWebPairingInput(machine.pairingUrl)
++      delete machine.pairingUrl
++      if (!offer) continue
++      const created = createStoredWebRuntimeEnvironment({
++        name: machine.name,
++        offer,
++        previousEnvironment: stored
++      })
++      const endpointId = `ws-${id}`
++      const environment = {
++        ...created,
++        id,
++        preferredEndpointId: endpointId,
++        endpoints: created.endpoints.map((endpoint) => ({ ...endpoint, id: endpointId })),
++        ...(stored ? { pairingRevision: Math.max(Date.now(), pairingRevision(stored) + 1) } : {})
++      }
++      saveStoredWebRuntimeEnvironment(environment)
++    } else if (stored?.id === id) {
++      managedEnvironments.set(id, stored)
++    }
++  }
++}
++
+ // Why memory: a session-only pairing's code must not outlive the page (#17399).
+ let sessionEnvironment: StoredWebRuntimeEnvironment | null = null
+ 
+ export function readStoredWebRuntimeEnvironment(): StoredWebRuntimeEnvironment | null {
++  if (managedMachines()) return managedEnvironments.values().next().value ?? null
+   if (sessionEnvironment) {
+     return sessionEnvironment
+   }
+-  const raw = window.localStorage.getItem(ENVIRONMENT_STORAGE_KEY)
++  return readEnvironment(ENVIRONMENT_STORAGE_KEY)
++}
++
++function readEnvironment(key: string): StoredWebRuntimeEnvironment | null {
++  const raw = window.localStorage.getItem(key)
+   if (!raw) {
+     return null
+   }
+@@ -82,6 +135,23 @@ export function readStoredWebRuntimeEnvironment(): StoredWebRuntimeEnvironment |
+ }
+ 
+ export function saveStoredWebRuntimeEnvironment(environment: StoredWebRuntimeEnvironment): void {
++  if (managedMachines()) {
++    const key = managedStorageKey(environment.id)
++    const stored = readEnvironment(key)
++    if (stored?.id === environment.id && pairingRevision(stored) > pairingRevision(environment)) {
++      managedEnvironments.set(stored.id, stored)
++      return
++    }
++    if (environment.sessionOnly) {
++      window.localStorage.removeItem(key)
++      managedEnvironments.set(environment.id, environment)
++    } else {
++      const next = keepMigratedPlaceholders(environment, stored)
++      window.localStorage.setItem(key, JSON.stringify(next))
++      managedEnvironments.set(next.id, next)
++    }
++    return
++  }
+   if (environment.sessionOnly) {
+     sessionEnvironment = environment
+     // Why: a new session pairing replaces whatever older pairing (and its code) was stored.
+@@ -123,7 +193,16 @@ function pairingRevision(environment: StoredWebRuntimeEnvironment): number {
+   return environment.pairingRevision ?? environment.createdAt
+ }
+ 
+-export function clearStoredWebRuntimeEnvironment(): void {
++export function clearStoredWebRuntimeEnvironment(id?: string): void {
++  if (managedMachines()) {
++    const target = id ?? managedEnvironments.keys().next().value
++    if (target) {
++      managedEnvironments.delete(target)
++      window.localStorage.removeItem(managedStorageKey(target))
++    }
++    return
++  }
++  if (id && readStoredWebRuntimeEnvironment()?.id !== id) return
+   sessionEnvironment = null
+   window.localStorage.removeItem(ENVIRONMENT_STORAGE_KEY)
+ }
+diff --git a/src/renderer/src/web/preload-api/runtime/web-runtime-environments-api.ts b/src/renderer/src/web/preload-api/runtime/web-runtime-environments-api.ts
+index 5342883..6dc8605 100644
+--- a/src/renderer/src/web/preload-api/runtime/web-runtime-environments-api.ts
++++ b/src/renderer/src/web/preload-api/runtime/web-runtime-environments-api.ts
+@@ -14,6 +14,7 @@ import { parseWebPairingInput } from '../../pairing/web-pairing'
+ import { WebRuntimeClient } from '../../runtime/client/web-runtime-client'
+ import { isWebRuntimeUnauthorizedError } from '../../runtime/client/web-runtime-client-error'
+ import {
++  clearStoredWebRuntimeEnvironment,
+   createStoredWebRuntimeEnvironment,
+   redactStoredWebRuntimeEnvironment,
+   saveStoredWebRuntimeEnvironment
+@@ -27,13 +28,14 @@ import {
+ } from '../../runtime/client/web-runtime-calls'
+ import {
+   closeActiveRuntimeClients,
++  closeEnvironmentClient,
++  listWebEnvironments,
+   subscribeWebRuntimeStatus,
+   readWebRuntimeStatusSnapshots,
+   disconnectActiveRuntimeEnvironment,
+   getClientForEnvironment,
+   manuallyDisconnectedEnvironmentIds,
+   removeActiveRuntimeEnvironment,
+-  requireActiveEnvironmentOrNull,
+   resolveEnvironment,
+   webRuntimeState
+ } from '../../runtime/client/web-runtime-session'
+@@ -42,24 +44,29 @@ export function createRuntimeEnvironmentsApi(): PreloadApi['runtimeEnvironments'
+     onStatusChanged: subscribeWebRuntimeStatus,
+     getStatusSnapshots: async () => readWebRuntimeStatusSnapshots(),
+     list: async () => {
+-      const environment = requireActiveEnvironmentOrNull()
+-      return environment ? [redactStoredWebRuntimeEnvironment(environment)] : []
++      return listWebEnvironments().map(redactStoredWebRuntimeEnvironment)
+     },
+     addFromPairingCode: async ({ name, pairingCode }) => {
+       const offer = parseWebPairingInput(pairingCode)
+       if (!offer) {
+         throw new Error('Invalid Orca pairing code.')
+       }
+-      const previousEnvironment = webRuntimeState.activeEnvironment
+-      closeActiveRuntimeClients()
+-      webRuntimeState.activeEnvironment = createStoredWebRuntimeEnvironment({
++      const managed = isManagedWebRuntime()
++      const environment = createStoredWebRuntimeEnvironment({
+         name,
+         offer,
+-        previousEnvironment
++        previousEnvironment: managed ? null : webRuntimeState.activeEnvironment
+       })
+-      manuallyDisconnectedEnvironmentIds.clear()
+-      saveStoredWebRuntimeEnvironment(webRuntimeState.activeEnvironment)
+-      return { environment: redactStoredWebRuntimeEnvironment(webRuntimeState.activeEnvironment) }
++      if (managed) {
++        closeEnvironmentClient(environment.id)
++        manuallyDisconnectedEnvironmentIds.delete(environment.id)
++      } else {
++        closeActiveRuntimeClients()
++        webRuntimeState.activeEnvironment = environment
++        manuallyDisconnectedEnvironmentIds.clear()
++      }
++      saveStoredWebRuntimeEnvironment(environment)
++      return { environment: redactStoredWebRuntimeEnvironment(environment) }
+     },
+     verifyAndAddFromPairingCode: async ({ name, pairingCode, allowLoopback }) => {
+       const parsed = parseHostAccessLink(pairingCode)
+@@ -137,7 +144,7 @@ export function createRuntimeEnvironmentsApi(): PreloadApi['runtimeEnvironments'
+         ...createStoredWebRuntimeEnvironment({
+           name,
+           offer: parsed.value.pairing,
+-          previousEnvironment: webRuntimeState.activeEnvironment,
++          previousEnvironment: isManagedWebRuntime() ? null : webRuntimeState.activeEnvironment,
+           ...(usesSshTunnel ? { connectionDependency: 'ssh-tunnel' as const } : {})
+         }),
+         ...(runtimeStatus.pairedDeviceId ? { pairedDeviceId: runtimeStatus.pairedDeviceId } : {})
+@@ -155,9 +162,14 @@ export function createRuntimeEnvironmentsApi(): PreloadApi['runtimeEnvironments'
+           )
+         }
+       }
+-      manuallyDisconnectedEnvironmentIds.clear()
+-      closeActiveRuntimeClients()
+-      webRuntimeState.activeEnvironment = nextEnvironment
++      if (isManagedWebRuntime()) {
++        manuallyDisconnectedEnvironmentIds.delete(nextEnvironment.id)
++        closeEnvironmentClient(nextEnvironment.id)
++      } else {
++        manuallyDisconnectedEnvironmentIds.clear()
++        closeActiveRuntimeClients()
++        webRuntimeState.activeEnvironment = nextEnvironment
++      }
+       getClientForEnvironment(nextEnvironment).statusOwner?.acceptVerified({
+         id: 'status.get',
+         ok: true,
+@@ -185,7 +197,10 @@ export function createRuntimeEnvironmentsApi(): PreloadApi['runtimeEnvironments'
+       redactStoredWebRuntimeEnvironment(resolveEnvironment(selector)),
+     remove: async ({ selector }) => {
+       const environment = resolveEnvironment(selector)
+-      if (webRuntimeState.activeEnvironment?.id === environment.id) {
++      if (isManagedWebRuntime()) {
++        closeEnvironmentClient(environment.id)
++        clearStoredWebRuntimeEnvironment(environment.id)
++      } else if (webRuntimeState.activeEnvironment?.id === environment.id) {
+         removeActiveRuntimeEnvironment()
+       }
+       manuallyDisconnectedEnvironmentIds.delete(environment.id)
+@@ -193,7 +208,10 @@ export function createRuntimeEnvironmentsApi(): PreloadApi['runtimeEnvironments'
+     },
+     disconnect: async ({ selector }) => {
+       const environment = resolveEnvironment(selector)
+-      if (webRuntimeState.activeEnvironment?.id === environment.id) {
++      if (isManagedWebRuntime()) {
++        manuallyDisconnectedEnvironmentIds.add(environment.id)
++        closeEnvironmentClient(environment.id)
++      } else if (webRuntimeState.activeEnvironment?.id === environment.id) {
+         manuallyDisconnectedEnvironmentIds.add(environment.id)
+         disconnectActiveRuntimeEnvironment()
+       }
+@@ -202,7 +220,11 @@ export function createRuntimeEnvironmentsApi(): PreloadApi['runtimeEnvironments'
+     connect: ({ selector, timeoutMs }) => {
+       const environment = resolveEnvironment(selector)
+       manuallyDisconnectedEnvironmentIds.delete(environment.id)
+-      closeActiveRuntimeClients()
++      if (isManagedWebRuntime()) {
++        closeEnvironmentClient(environment.id)
++      } else {
++        closeActiveRuntimeClients()
++      }
+       return callEnvironmentEnvelope<RuntimeStatus>(
+         environment.id,
+         'status.get',
+@@ -219,3 +241,9 @@ export function createRuntimeEnvironmentsApi(): PreloadApi['runtimeEnvironments'
+     subscribe: createWebRuntimeEnvironmentSubscriber(pendingSubscriptions)
+   }
+ }
++
++function isManagedWebRuntime(): boolean {
++  return Array.isArray(
++    (window as unknown as { orcaConnect?: { machines?: unknown[] } }).orcaConnect?.machines
++  )
++}
+diff --git a/src/renderer/src/web/preload-api/runtime/web-runtime-subscription.ts b/src/renderer/src/web/preload-api/runtime/web-runtime-subscription.ts
+index a17d1dc..adcd653 100644
+--- a/src/renderer/src/web/preload-api/runtime/web-runtime-subscription.ts
++++ b/src/renderer/src/web/preload-api/runtime/web-runtime-subscription.ts
+@@ -31,7 +31,7 @@ export function createWebRuntimeEnvironmentSubscriber(
+     callbacks
+   ) => {
+     const environment = resolveEnvironment(selector)
+-    assertEnvironmentPairing(selector, expectedEnvironmentPairingRevision)
++    assertEnvironmentPairing(environment.id, expectedEnvironmentPairingRevision)
+     const client = getClientForEnvironment(environment)
+     const controller = new AbortController()
+     if (subscriptionId) {
+@@ -48,7 +48,7 @@ export function createWebRuntimeEnvironmentSubscriber(
+         method,
+         params,
+         (complete) => {
+-          assertEnvironmentPairing(selector, expectedEnvironmentPairingRevision)
++          assertEnvironmentPairing(environment.id, expectedEnvironmentPairingRevision)
+           if (manuallyDisconnectedEnvironmentIds.has(environment.id)) {
+             throw new Error('runtime_manually_disconnected')
+           }
+@@ -68,7 +68,7 @@ export function createWebRuntimeEnvironmentSubscriber(
+               onResponse: (response) => {
+                 complete()
+                 try {
+-                  assertEnvironmentPairing(selector, expectedEnvironmentPairingRevision)
++                  assertEnvironmentPairing(environment.id, expectedEnvironmentPairingRevision)
+                 } catch (error) {
+                   callbacks.onError?.({
+                     code: 'runtime_environment_changed',
+@@ -89,7 +89,7 @@ export function createWebRuntimeEnvironmentSubscriber(
+               timeoutMs,
+               signal: controller.signal,
+               ...pinnedWebSubscriptionOptions(
+-                selector,
++                environment.id,
+                 expectedEnvironmentPairingRevision,
+                 expectedEnvironmentRuntimeId
+               )
+diff --git a/src/renderer/src/web/preload-api/workspaces/web-repositories-api.ts b/src/renderer/src/web/preload-api/workspaces/web-repositories-api.ts
+index 04bd1d8..a34abb5 100644
+--- a/src/renderer/src/web/preload-api/workspaces/web-repositories-api.ts
++++ b/src/renderer/src/web/preload-api/workspaces/web-repositories-api.ts
+@@ -18,6 +18,10 @@ import { noopUnsubscribe } from '../web-storage'
+ export function createReposApi(): NonNullable<Partial<PreloadApi>['repos']> {
+   return {
+     list: async () => {
++      // Managed web hosts are fetched individually by the renderer's runtime catalog.
++      // There is no local host whose catalog should repeat one of those runtimes.
++      const connect = (window as unknown as { orcaConnect?: { machines?: unknown } }).orcaConnect
++      if (Array.isArray(connect?.machines)) return []
+       const owned = await callRuntimeResultWithOwner<{ repos: Repo[] }>('repo.list')
+       return owned.result.repos.map((repo) => withRuntimeRepoOwner(repo, owned.hostId))
+     },
+diff --git a/src/renderer/src/web/runtime/client/web-runtime-calls.ts b/src/renderer/src/web/runtime/client/web-runtime-calls.ts
+index 2598a78..ba9bd23 100644
+--- a/src/renderer/src/web/runtime/client/web-runtime-calls.ts
++++ b/src/renderer/src/web/runtime/client/web-runtime-calls.ts
+@@ -173,7 +173,8 @@ export async function callEnvironmentEnvelope<TResult = unknown>(
+   callOptions?: { signal?: AbortSignal; onDispatched?: () => void; responseTimeoutMs?: number }
+ ): Promise<RuntimeRpcResponse<TResult>> {
+   const environment = resolveEnvironment(selector)
+-  const assertPairing = () => assertEnvironmentPairing(selector, expectedEnvironmentPairingRevision)
++  const assertPairing = () =>
++    assertEnvironmentPairing(environment.id, expectedEnvironmentPairingRevision)
+   assertPairing()
+   if (manuallyDisconnectedEnvironmentIds.has(environment.id)) {
+     return manuallyDisconnectedResponse(environment)
+diff --git a/src/renderer/src/web/runtime/client/web-runtime-session.ts b/src/renderer/src/web/runtime/client/web-runtime-session.ts
+index 79d0e7d..488a1e2 100644
+--- a/src/renderer/src/web/runtime/client/web-runtime-session.ts
++++ b/src/renderer/src/web/runtime/client/web-runtime-session.ts
+@@ -11,6 +11,7 @@ import { WebRuntimeClient } from './web-runtime-client'
+ import {
+   clearStoredWebRuntimeEnvironment,
+   getPreferredWebRuntimeConnection,
++  managedEnvironments,
+   readStoredWebRuntimeEnvironment,
+   replaceStoredTokenWithDeviceKey,
+   updateStoredEnvironmentRuntimeId,
+@@ -45,6 +46,19 @@ export const webRuntimeState: {
+   cachedDetectedWorktrees: null
+ }
+ 
++// Managed hosts have independent transports and pairing lifetimes.
++const environmentClients = new Map<string, { client: WebRuntimeClient; revision: number }>()
++
++function isManagedMode(): boolean {
++  return Array.isArray((window as Window & { orcaConnect?: { machines?: unknown } }).orcaConnect?.machines)
++}
++
++export function listWebEnvironments(): StoredWebRuntimeEnvironment[] {
++  if (isManagedMode()) return Array.from(managedEnvironments.values())
++  const environment = requireActiveEnvironmentOrNull()
++  return environment ? [environment] : []
++}
++
+ const statusListeners = new Set<(snapshot: RuntimeHostStatusSnapshot) => void>()
+ export function subscribeWebRuntimeStatus(
+   callback: (snapshot: RuntimeHostStatusSnapshot) => void
+@@ -55,6 +69,11 @@ export function subscribeWebRuntimeStatus(
+   }
+ }
+ export function readWebRuntimeStatusSnapshots(): RuntimeHostStatusSnapshot[] {
++  if (isManagedMode()) {
++    return Array.from(environmentClients.values())
++      .map(({ client }) => client.statusOwner?.read())
++      .filter((snapshot): snapshot is RuntimeHostStatusSnapshot => Boolean(snapshot))
++  }
+   const snapshot = webRuntimeState.activeClient?.statusOwner?.read()
+   return snapshot ? [snapshot] : []
+ }
+@@ -67,7 +86,10 @@ export async function observeWebRuntimeStatus(
+   if (manuallyDisconnectedEnvironmentIds.has(environment.id)) {
+     return manuallyDisconnectedResponse(environment)
+   }
+-  const existing = webRuntimeState.activeClient?.statusOwner
++  const managedClient = environmentClients.get(environment.id)
++  const existing = (isManagedMode()
++    ? managedClient?.revision === pairingRevisionOf(environment) ? managedClient.client : null
++    : webRuntimeState.activeClient)?.statusOwner
+   if (existing) {
+     return existing.refresh({ timeoutMs, observeOnly: true, ...(force ? { force } : {}) })
+   }
+@@ -102,54 +124,80 @@ export function getClientForEnvironment(
+   if (!isActivePairing(environment)) {
+     throw new Error(PAIRING_CHANGED_MESSAGE)
+   }
++  if (isManagedMode()) {
++    const existing = environmentClients.get(environment.id)
++    if (existing && existing.revision === pairingRevisionOf(environment)) return existing.client
++    existing?.client.close()
++    const client = createEnvironmentClient(environment)
++    environmentClients.set(environment.id, { client, revision: pairingRevisionOf(environment) })
++    return client
++  }
+   if (
+     !webRuntimeState.activeClient ||
+     webRuntimeState.activeClientEnvironmentId !== environment.id
+   ) {
+     webRuntimeState.activeClient?.close()
+-    webRuntimeState.activeClient = new WebRuntimeClient(
+-      getPreferredWebRuntimeConnection(environment),
+-      {
+-        credential: credentialFor(environment),
+-        allowKeyMigration: true,
+-        status: {
+-          environmentId: environment.id,
+-          pairingRevision: environment.pairingRevision ?? environment.createdAt,
+-          publish: (snapshot) => {
+-            for (const listener of statusListeners) {
+-              listener(snapshot)
+-            }
+-          },
+-          verified: (response) => updateEnvironmentFromResponse(environment, response)
+-        }
+-      }
+-    )
++    webRuntimeState.activeClient = createEnvironmentClient(environment)
+     webRuntimeState.activeClientEnvironmentId = environment.id
+   }
+   return webRuntimeState.activeClient
+ }
+ 
++function createEnvironmentClient(environment: StoredWebRuntimeEnvironment): WebRuntimeClient {
++  return new WebRuntimeClient(getPreferredWebRuntimeConnection(environment), {
++    credential: credentialFor(environment),
++    allowKeyMigration: true,
++    status: {
++      environmentId: environment.id,
++      pairingRevision: environment.pairingRevision ?? environment.createdAt,
++      publish: (snapshot) => {
++        for (const listener of statusListeners) listener(snapshot)
++      },
++      verified: (response) => updateEnvironmentFromResponse(environment, response)
++    }
++  })
++}
++
+ function credentialFor(environment: StoredWebRuntimeEnvironment) {
+   return webRuntimeCredentialFor(environment, {
+     forgetStoredToken: (deviceId) => {
+-      if (isActivePairing(environment) && webRuntimeState.activeEnvironment) {
+-        webRuntimeState.activeEnvironment = replaceStoredTokenWithDeviceKey(
+-          webRuntimeState.activeEnvironment,
+-          deviceId
+-        )
++      const current = isManagedMode()
++        ? managedEnvironments.get(environment.id)
++        : webRuntimeState.activeEnvironment
++      if (isActivePairing(environment) && current) {
++        const updated = replaceStoredTokenWithDeviceKey(current, deviceId)
++        if (isManagedMode()) managedEnvironments.set(environment.id, updated)
++        if (webRuntimeState.activeEnvironment?.id === environment.id) {
++          webRuntimeState.activeEnvironment = updated
++        }
+       }
+     },
+     // Why not close clients here: the transport is mid-verdict and moves itself to auth-failed.
+     forgetPairing: () => {
+       if (isActivePairing(environment)) {
+-        clearStoredWebRuntimeEnvironment()
+-        webRuntimeState.activeEnvironment = null
++        clearStoredWebRuntimeEnvironment(environment.id)
++        if (webRuntimeState.activeEnvironment?.id === environment.id) {
++          webRuntimeState.activeEnvironment = null
++        }
+       }
+     }
+   })
+ }
+ 
++export function closeEnvironmentClient(id: string): void {
++  environmentClients.get(id)?.client.close()
++  environmentClients.delete(id)
++  if (webRuntimeState.activeClientEnvironmentId === id) {
++    webRuntimeState.activeClient?.close()
++    webRuntimeState.activeClient = null
++    webRuntimeState.activeClientEnvironmentId = null
++  }
++  invalidateRuntimeWorktreeCaches()
++}
++
+ export function closeActiveRuntimeClients(): void {
++  for (const { client } of environmentClients.values()) client.close()
++  environmentClients.clear()
+   webRuntimeState.activeClient?.close()
+   webRuntimeState.activeClient = null
+   webRuntimeState.activeClientEnvironmentId = null
+@@ -184,6 +232,13 @@ export function manuallyDisconnectedResponse(
+ }
+ 
+ export function resolveEnvironment(selector: string): StoredWebRuntimeEnvironment {
++  if (isManagedMode() && selector !== 'active') {
++    const environments = Array.from(managedEnvironments.values())
++    const environment = managedEnvironments.get(selector) ??
++      environments.find((entry) => entry.name === selector || entry.compatibleEnvironmentIds?.includes(selector))
++    if (environment) return environment
++    throw new Error(`Unknown Orca runtime environment: ${selector}`)
++  }
+   const environment = requireActiveEnvironment()
+   if (selector === environment.id || selector === environment.name || selector === 'active') {
+     return environment
+@@ -195,19 +250,24 @@ export function resolveEnvironment(selector: string): StoredWebRuntimeEnvironmen
+ }
+ 
+ export function requireActiveEnvironment(): StoredWebRuntimeEnvironment {
+-  webRuntimeState.activeEnvironment =
+-    webRuntimeState.activeEnvironment ?? readStoredWebRuntimeEnvironment()
+-  if (!webRuntimeState.activeEnvironment) {
++  const environment = requireActiveEnvironmentOrNull()
++  if (!environment) {
+     throw new Error(
+       translate('web.runtime.pairServerFirst', 'Pair this web client with an Orca server first.')
+     )
+   }
+-  return webRuntimeState.activeEnvironment
++  return environment
+ }
+ 
+ export function requireActiveEnvironmentOrNull(): StoredWebRuntimeEnvironment | null {
+-  webRuntimeState.activeEnvironment =
+-    webRuntimeState.activeEnvironment ?? readStoredWebRuntimeEnvironment()
++  if (isManagedMode()) {
++    const currentId = webRuntimeState.activeEnvironment?.id
++    webRuntimeState.activeEnvironment =
++      (currentId && managedEnvironments.get(currentId)) || managedEnvironments.values().next().value || null
++  } else {
++    webRuntimeState.activeEnvironment =
++      webRuntimeState.activeEnvironment ?? readStoredWebRuntimeEnvironment()
++  }
+   return webRuntimeState.activeEnvironment
+ }
+ 
+@@ -229,7 +289,9 @@ function pairingRevisionOf(environment: StoredWebRuntimeEnvironment): number {
+ 
+ /** Re-pairing the same server keeps its id, so only the revision tells the pairings apart. */
+ function isActivePairing(environment: StoredWebRuntimeEnvironment): boolean {
+-  const active = webRuntimeState.activeEnvironment
++  const active = isManagedMode()
++    ? managedEnvironments.get(environment.id)
++    : webRuntimeState.activeEnvironment
+   return (
+     active?.id === environment.id && pairingRevisionOf(active) === pairingRevisionOf(environment)
+   )
+@@ -239,7 +301,9 @@ export function updateEnvironmentFromResponse(
+   environment: StoredWebRuntimeEnvironment,
+   response: RuntimeRpcResponse<unknown>
+ ): void {
+-  const active = webRuntimeState.activeEnvironment
++  const active = isManagedMode()
++    ? managedEnvironments.get(environment.id)
++    : webRuntimeState.activeEnvironment
+   if (!active || !isActivePairing(environment)) {
+     return
+   }
+@@ -252,9 +316,9 @@ export function updateEnvironmentFromResponse(
+       ? (response.result as { pairedDeviceId: string }).pairedDeviceId
+       : undefined
+   // Why the active record: the captured one may predate another reply's update of this pairing.
+-  webRuntimeState.activeEnvironment = updateStoredEnvironmentRuntimeId(
+-    active,
+-    runtimeId,
+-    pairedDeviceId
+-  )
++  const updated = updateStoredEnvironmentRuntimeId(active, runtimeId, pairedDeviceId)
++  if (isManagedMode()) managedEnvironments.set(environment.id, updated)
++  if (webRuntimeState.activeEnvironment?.id === environment.id) {
++    webRuntimeState.activeEnvironment = updated
++  }
+ }
 --- a/src/renderer/src/components/settings/runtime-environments/catalog/RuntimeEnvironmentsPane.tsx
 +++ b/src/renderer/src/components/settings/runtime-environments/catalog/RuntimeEnvironmentsPane.tsx
-@@ -2,6 +2,9 @@
- import type { GlobalSettings } from '../../../../../../shared/settings/global-settings-types'
- import type { PublicKnownRuntimeEnvironment } from '../../../../../../shared/remote-runtime/host-catalog/runtime-environments'
- import { useAppStore } from '@/store/index'
-+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
-+import { Button } from '../../../ui/button'
-+import { ServerListRow, ServerRowTag } from '../../host-rows/ServerListRow'
- import { useRemoteServerUpdates } from '@/runtime/hosts/updates/use-remote-server-updates'
- import { useTranslate } from '@/i18n/use-translate'
- import { SearchableSetting } from '../../section-layout/SearchableSetting'
-@@ -207,6 +210,7 @@
+@@ -207,6 +207,11 @@
        {/* Default-host deep links land on the list, where each row's menu changes the default. */}
        <div data-settings-section="default-runtime" className="scroll-mt-8 space-y-2">
          <RuntimeServerListHeader />
-+        <ConnectMachines />
++        {'orcaConnect' in window && (
++          <button type="button" className="text-xs text-muted-foreground hover:underline"
++            onClick={() => (window.orcaConnect as { signOut(): void }).signOut()}>
++            Sign out of Orca Connect
++          </button>)}
          <RuntimeServerList
            environments={environments}
            detailsByEnvironmentId={detailsByEnvironmentId}
-@@ -342,3 +346,73 @@
-     </SearchableSetting>
-   )
- }
-+
-+// Connect switches the whole web session; these are not runtime execution hosts.
-+type ConnectMachine = { id: string; name: string; origin: string }
-+type OrcaConnect = {
-+  list: () => Promise<ConnectMachine[]>
-+  activeId: string
-+  switchTo: (id: string) => void
-+  signOut: () => void
-+}
-+
-+function ConnectMachines(): React.JSX.Element | null {
-+  const t = useTranslate()
-+  const connect = isWebClientLocation()
-+    ? (window as unknown as { orcaConnect?: OrcaConnect }).orcaConnect
-+    : undefined
-+  const [machines, setMachines] = useState<ConnectMachine[] | null>(null)
-+  const [failed, setFailed] = useState(false)
-+  const [attempt, setAttempt] = useState(0)
-+
-+  useEffect(() => {
-+    if (!connect) return
-+    let cancelled = false
-+    setFailed(false)
-+    void connect.list().then(
-+      (items) => { if (!cancelled) setMachines(items) },
-+      () => { if (!cancelled) setFailed(true) }
-+    )
-+    return () => { cancelled = true }
-+  }, [connect, attempt])
-+
-+  if (!connect) return null
-+  return (
-+    <div className="space-y-2">
-+      <div className="flex items-center justify-between px-4">
-+        <span className="text-xs text-muted-foreground">Orca Connect</span>
-+        <Button type="button" variant="ghost" size="xs" onClick={connect.signOut}>Sign out</Button>
-+      </div>
-+      {failed ? (
-+        <p className="px-4 text-xs text-destructive">
-+          Could not load Connect machines.{' '}
-+          <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>
-+            {t('auto.components.settings.serverList.retry', 'Retry')}
-+          </button>
-+        </p>
-+      ) : machines === null ? (
-+        <p className="px-4 text-xs text-muted-foreground">Loading Connect machines…</p>
-+      ) : machines.length === 0 ? (
-+        <p className="px-4 text-xs text-muted-foreground">No Connect machines</p>
-+      ) : (
-+        <div className="divide-y divide-border rounded-lg border border-border bg-card">
-+          {machines.map((machine) => (
-+            <ServerListRow
-+              key={machine.id}
-+              name={machine.name}
-+              layout="inline-status"
-+              status={null}
-+              chips={machine.id === connect.activeId ? <ServerRowTag>Current</ServerRowTag> : null}
-+              meta={<span className="truncate">{machine.origin}</span>}
-+              primaryAction={machine.id !== connect.activeId ? (
-+                <Button type="button" variant="ghost" size="xs" onClick={() => connect.switchTo(machine.id)}>
-+                  Switch
-+                </Button>
-+              ) : null}
-+            />
-+          ))}
-+        </div>
-+      )}
-+    </div>
-+  )
-+}
