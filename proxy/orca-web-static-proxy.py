@@ -9,6 +9,24 @@ from urllib.parse import urlsplit
 UPSTREAM = 'http://100.113.177.81:6768'
 # Versioned imports bypass immutable JS caches. Unknown builds use stock Orca.
 PATCHES = {
+    # The web client's "local" execution host is the paired server, never
+    # the browser OS. Keep the routing ID and explicit host names intact.
+    '/assets/client-CbSR-CuJ.js': [
+        (b'function yi(e=null){let t=e??vi();return t===`darwin`?`Local Mac`:t===`win32`?`Local Windows`:t===`linux`?`Local Linux`:`This computer`}',
+         b'function yi(){return `Paired server`}'),
+        # Shared picker rows only. Leave the registry and host lookup intact.
+        (b'function aNt(e){return e.filter(e=>!iNt(e))}',
+         b'function aNt(e){let paired=e.some(h=>h.id?.startsWith("runtime:")&&!iNt(h));'
+         b'return e.filter(h=>!iNt(h)&&!(paired&&h.id==="local"))}'),
+    ],
+    '/assets/use-new-bot-generate-face-CBKDvjZa.js': [
+        # New Bot uses the local ID for import. Give it the paired name
+        # and show just the selected alias when both IDs are available.
+        (b'hostId:F,label:A(t[0],e.t),platform:l()',
+         b'hostId:F,label:r[0]?.label??A(t[0],e.t),platform:l()'),
+        (b'kt(d,{readyAtOpen:g,otherAccountOf:n.otherAccountOf',
+         b'kt(d.filter(h=>h.hostId===u.hostId||!(h.hostId===F||h.environmentId&&h.environmentId===w[0]?.id)),{readyAtOpen:g,otherAccountOf:n.otherAccountOf'),
+    ],
     '/assets/launch-ai-vault-session-and-reveal-DMIYTAdL.js': [
         # Browser history has no desktop-local host. Keep runtime and SSH hosts.
         (b'r({id:Qe,label:l(Qe)}),i?.kind===`ssh`', b'i?.kind===`ssh`'),

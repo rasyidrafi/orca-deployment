@@ -23,6 +23,8 @@ runtime is separate. After updates, check the manifest link, installation,
 pairing screen, and connected title bar. The icons are resized from
 orca/resources/app-icons/orca-blue.png.
 
-The proxy remaps one Orca 1.4.310 module to omit the desktop-local host
-from browser session history. Check the host menu after upgrades. New
-chunk names load upstream behavior until the patch is updated.
+The proxy remaps versioned Orca 1.4.310 modules for web host selection.
+It removes the desktop-local entry from session history and shared pickers,
+and shows the paired server once in New Bot while retaining its internal
+local route for imports. Check these menus after upgrades. New chunk names
+load upstream behavior until the patches are updated.
