@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -6,6 +7,21 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 
 UPSTREAM = 'http://100.113.177.81:6768'
+# Versioned imports bypass immutable JS caches. Unknown builds use stock Orca.
+LAUNCH_GATE = b'children:[d?(0,$.jsxs)($.Fragment,{children:[(0,$.jsx)(xi,{...T.default,id:T.default.targetSectionId'
+PATCHES = {
+    '/assets/settings-interface-secondary-section-renderers-DPKaQPKv.js': [
+        (LAUNCH_GATE, LAUNCH_GATE.replace(b'[d?', b'[1?')),
+    ],
+    '/assets/launch-ai-vault-session-and-reveal-DMIYTAdL.js': [
+        # Browser history has no desktop-local host. Keep runtime and SSH hosts.
+        (b'r({id:Qe,label:l(Qe)}),i?.kind===`ssh`', b'i?.kind===`ssh`'),
+        (b'defaultExecutionHostScope:r??(t!==null&&e===null?`all`:`local`)',
+         b'defaultExecutionHostScope:r??`all`'),
+    ],
+}
+IMPORTS = {path: path + '?orca-web=2' for path in PATCHES}
+IMPORT_MAP = ('<script type="importmap">' + json.dumps({'imports': IMPORTS}) + '</script>').encode()
 PWA = Path(__file__).resolve().parent / 'pwa'
 FILES = {
     '/pwa/manifest.webmanifest': 'application/manifest+json',
@@ -17,7 +33,7 @@ HEAD = b'''<link rel="manifest" href="/pwa/manifest.webmanifest">
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f5f5">
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#2a2a2a">
     <link rel="apple-touch-icon" href="/pwa/icon-192.png">
-    <link rel="stylesheet" href="/pwa/overlay.css?v=3">
+    <link rel="stylesheet" href="/pwa/overlay.css?v=4">
   </head>'''
 
 class Handler(BaseHTTPRequestHandler):
@@ -57,10 +73,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         try:
-            method = 'GET' if page else self.command
+            patch = self.path == IMPORTS.get(path)
+            method = 'GET' if page or patch else self.command
             with urlopen(Request(UPSTREAM + self.path, method=method), timeout=10) as response:
+                if patch:
+                    data = response.read()
+                    edits = PATCHES[path]
+                    if all(data.count(old) == 1 for old, _ in edits):
+                        for old, new in edits:
+                            data = data.replace(old, new)
+                    else:
+                        self.log_error('Skipping unmatched Orca patch for %s', path)
+                    self.send_bytes(data, 'text/javascript; charset=utf-8')
+                    return
                 if page and response.headers.get_content_type() == 'text/html':
                     html = response.read().replace(b'</head>', HEAD, 1)
+                    html = html.replace(b'<head>', b'<head>' + IMPORT_MAP, 1)
                     self.send_bytes(html, response.headers['Content-Type'],
                                     response.headers.get('Content-Security-Policy'))
                     return

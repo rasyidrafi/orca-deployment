@@ -22,3 +22,9 @@ The orca submodule tracks upstream source for reference. Updating the
 runtime is separate. After updates, check the manifest link, installation,
 pairing screen, and connected title bar. The icons are resized from
 orca/resources/app-icons/orca-blue.png.
+
+The proxy remaps two versioned Orca 1.4.310 modules before page scripts
+load. It exposes Orca's existing Chat UI launch controls and removes the
+desktop-local host from browser session history. After an Orca upgrade,
+check both screens. New chunk names load upstream behavior until the
+patches are reviewed and updated.

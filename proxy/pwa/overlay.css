@@ -19,4 +19,18 @@
   .right-sidebar-header-drag button, .titlebar button {
     -webkit-app-region: no-drag;
   }
+
+  /* Settings already has a header. Collapse only its empty desktop strip. */
+  .app-shell-frame:has([data-shell-card-settings]) > div > .titlebar:not(:has(button, a, input)) {
+    display: none;
+  }
+
+  [data-settings-card] > header {
+    padding-right: calc(var(--window-controls-width) + 8px);
+    -webkit-app-region: drag;
+  }
+
+  [data-settings-card] > header :is(button, a, input, [role="combobox"]) {
+    -webkit-app-region: no-drag;
+  }
 }
