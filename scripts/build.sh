@@ -22,6 +22,7 @@ cp -a "$root/web" "$stage/connect"
 python3 - "$stage/web-index.html" <<'PY'
 from pathlib import Path
 import sys
+from hashlib import sha256
 import re
 path = Path(sys.argv[1])
 html = path.read_text()
@@ -38,7 +39,11 @@ head = '''<link rel="stylesheet" href="/connect/connect.css">
   </head>'''
 if html.count('</head>') != 1:
     raise SystemExit('Expected exactly one closing head tag')
-path.write_text(html.replace('</head>', head))
+html = html.replace('</head>', head)
+for asset in ('connect.js', 'connect.css'):
+    version = sha256((path.parent / 'connect' / asset).read_bytes()).hexdigest()[:12]
+    html = html.replace('/connect/' + asset, '/connect/' + asset + '?v=' + version)
+path.write_text(html)
 PY
 cp -- "$stage/web-index.html" "$stage/index.html"
 for file in manifest.webmanifest overlay.css icon-192.png icon-512.png; do test -s "$stage/pwa/$file"; done
