@@ -1,0 +1,23 @@
+@media (display-mode: window-controls-overlay) {
+  /* Orca's app shell handles horizontal insets and drag regions after pairing. */
+  :root {
+    --app-header-height: max(36px, env(titlebar-area-height, 0px));
+  }
+
+  /* The connection screen has no app shell or title bar. */
+  #root:not(:has(.app-layout))::before {
+    content: "";
+    position: fixed;
+    top: env(titlebar-area-y, 0px);
+    left: env(titlebar-area-x, 0px);
+    width: env(titlebar-area-width, 100%);
+    height: env(titlebar-area-height, 0px);
+    -webkit-app-region: drag;
+    app-region: drag;
+  }
+
+  .app-layout :is(button, a, input, select, textarea, [role="button"], [role="tab"]) {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+  }
+}
