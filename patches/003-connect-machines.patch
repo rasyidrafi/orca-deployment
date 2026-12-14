@@ -1,0 +1,94 @@
+--- a/src/renderer/src/components/settings/runtime-environments/catalog/RuntimeEnvironmentsPane.tsx
++++ b/src/renderer/src/components/settings/runtime-environments/catalog/RuntimeEnvironmentsPane.tsx
+@@ -2,6 +2,9 @@
+ import type { GlobalSettings } from '../../../../../../shared/settings/global-settings-types'
+ import type { PublicKnownRuntimeEnvironment } from '../../../../../../shared/remote-runtime/host-catalog/runtime-environments'
+ import { useAppStore } from '@/store/index'
++import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
++import { Button } from '../../../ui/button'
++import { ServerListRow, ServerRowTag } from '../../host-rows/ServerListRow'
+ import { useRemoteServerUpdates } from '@/runtime/hosts/updates/use-remote-server-updates'
+ import { useTranslate } from '@/i18n/use-translate'
+ import { SearchableSetting } from '../../section-layout/SearchableSetting'
+@@ -207,6 +210,7 @@
+       {/* Default-host deep links land on the list, where each row's menu changes the default. */}
+       <div data-settings-section="default-runtime" className="scroll-mt-8 space-y-2">
+         <RuntimeServerListHeader />
++        <ConnectMachines />
+         <RuntimeServerList
+           environments={environments}
+           detailsByEnvironmentId={detailsByEnvironmentId}
+@@ -342,3 +346,73 @@
+     </SearchableSetting>
+   )
+ }
++
++// Connect switches the whole web session; these are not runtime execution hosts.
++type ConnectMachine = { id: string; name: string; origin: string }
++type OrcaConnect = {
++  list: () => Promise<ConnectMachine[]>
++  activeId: string
++  switchTo: (id: string) => void
++  signOut: () => void
++}
++
++function ConnectMachines(): React.JSX.Element | null {
++  const t = useTranslate()
++  const connect = isWebClientLocation()
++    ? (window as unknown as { orcaConnect?: OrcaConnect }).orcaConnect
++    : undefined
++  const [machines, setMachines] = useState<ConnectMachine[] | null>(null)
++  const [failed, setFailed] = useState(false)
++  const [attempt, setAttempt] = useState(0)
++
++  useEffect(() => {
++    if (!connect) return
++    let cancelled = false
++    setFailed(false)
++    void connect.list().then(
++      (items) => { if (!cancelled) setMachines(items) },
++      () => { if (!cancelled) setFailed(true) }
++    )
++    return () => { cancelled = true }
++  }, [connect, attempt])
++
++  if (!connect) return null
++  return (
++    <div className="space-y-2">
++      <div className="flex items-center justify-between px-4">
++        <span className="text-xs text-muted-foreground">Orca Connect</span>
++        <Button type="button" variant="ghost" size="xs" onClick={connect.signOut}>Sign out</Button>
++      </div>
++      {failed ? (
++        <p className="px-4 text-xs text-destructive">
++          Could not load Connect machines.{' '}
++          <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>
++            {t('auto.components.settings.serverList.retry', 'Retry')}
++          </button>
++        </p>
++      ) : machines === null ? (
++        <p className="px-4 text-xs text-muted-foreground">Loading Connect machines…</p>
++      ) : machines.length === 0 ? (
++        <p className="px-4 text-xs text-muted-foreground">No Connect machines</p>
++      ) : (
++        <div className="divide-y divide-border rounded-lg border border-border bg-card">
++          {machines.map((machine) => (
++            <ServerListRow
++              key={machine.id}
++              name={machine.name}
++              layout="inline-status"
++              status={null}
++              chips={machine.id === connect.activeId ? <ServerRowTag>Current</ServerRowTag> : null}
++              meta={<span className="truncate">{machine.origin}</span>}
++              primaryAction={machine.id !== connect.activeId ? (
++                <Button type="button" variant="ghost" size="xs" onClick={() => connect.switchTo(machine.id)}>
++                  Switch
++                </Button>
++              ) : null}
++            />
++          ))}
++        </div>
++      )}
++    </div>
++  )
++}

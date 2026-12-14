@@ -1,139 +1,138 @@
 const CONNECT_ORIGIN = 'https://orca-relay.r45.qzz.io'
 const MANAGED_KEY = 'orca.connect.machine.v1'
+const LAST_KEY = 'orca.connect.last.v1'
 const ENVIRONMENT_KEY = 'orca.web.runtimeEnvironment.v1'
 const boot = document.currentScript.dataset.boot
 const root = document.getElementById('root')
 const params = new URLSearchParams(location.search)
-const manage = params.has('connect')
 let machine
-try { machine = JSON.parse(localStorage.getItem(MANAGED_KEY) || 'null') } catch { machine = null }
+try { machine = JSON.parse(localStorage.getItem(MANAGED_KEY)) } catch {}
+const valid = entry => entry && typeof entry.id === 'string' && typeof entry.name === 'string' &&
+  /^https:\/\/prod-[a-f0-9]{16}\.r45\.qzz\.io$/.test(entry.origin)
+if (machine && !valid({name: '', ...machine})) machine = null
 
-function validOrigin(value) {
-  try { const url = new URL(value); return url.protocol === 'https:' && url.origin === value } catch { return false }
+function request(url, options = {}) {
+  return fetch(url, { credentials: 'include', signal: AbortSignal.timeout(18000), ...options })
 }
-if (!machine || !validOrigin(machine.origin)) machine = null
-
-async function request(url, options = {}) {
-  return fetch(url, { credentials: 'include', ...options })
-}
-async function post(url, data) {
-  return request(url, { method: 'POST', ...(data === undefined ? {} : {
+function post(url, data) {
+  return request(url, { method: 'POST', ...(data && {
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
   }) })
 }
+async function list() {
+  const response = await request(CONNECT_ORIGIN + '/machines')
+  if (response.status === 401) return null
+  if (!response.ok) throw Error('Could not load linked machines.')
+  return (await response.json()).filter(valid)
+}
+async function disconnect() {
+  if (!machine) return true
+  const previous = machine
+  machine = null
+  localStorage.removeItem(MANAGED_KEY)
+  localStorage.removeItem(ENVIRONMENT_KEY)
+  try {
+    const response = await request(previous.origin + '/logout', { method: 'POST', signal: AbortSignal.timeout(4000) })
+    return response.ok || response.status === 401
+  } catch { return false }
+}
+async function signOut() {
+  const revoked = await disconnect()
+  const response = await post(CONNECT_ORIGIN + '/logout').catch(() => null)
+  if (!response?.ok) return show('Could not sign out from Connect. Please retry.', true)
+  location.replace(revoked ? '/?signedout' : '/?unconfirmed')
+}
 function startOrca() {
+  if (machine) {
+    window.orcaConnect = {
+      activeId: machine.id,
+      list: async () => (await list()) || [],
+      switchTo: id => {
+        if (id !== machine.id) location.assign('/?machine=' + encodeURIComponent(id))
+      },
+      signOut
+    }
+  }
+  root.replaceChildren()
   const script = document.createElement('script')
   script.type = 'module'
   script.src = boot
   document.head.append(script)
-  if (!machine) return
-  const link = document.createElement('a')
-  link.href = '?connect'
-  link.textContent = 'Connect / sign out'
-  link.className = 'orca-connect-link'
-  document.body.append(link)
 }
-function button(label, action) {
-  const el = document.createElement('button')
-  el.textContent = label
-  el.onclick = action
-  return el
-}
-function screen() {
-  root.replaceChildren()
+function show(message, retry = false) {
   const panel = document.createElement('main')
   panel.className = 'orca-connect'
   const title = document.createElement('h1')
   title.textContent = 'Connect to Orca'
   const status = document.createElement('p')
   status.setAttribute('role', 'status')
+  status.textContent = message
   panel.append(title, status)
-  root.append(panel)
-  return { panel, status }
-}
-async function showConnect(message = '') {
-  const { panel, status } = screen()
-  status.textContent = message || 'Loading machines…'
-  async function disconnect() {
-    if (!machine) return true
-    const previous = machine
-    machine = null
-    localStorage.removeItem(MANAGED_KEY)
-    localStorage.removeItem(ENVIRONMENT_KEY)
-    try {
-      const response = await request(previous.origin + '/logout', { method: 'POST', signal: AbortSignal.timeout(4000) })
-      return response.ok || response.status === 401
-    } catch { return false }
+  function button(label, action) {
+    const el = document.createElement('button')
+    el.textContent = label
+    el.onclick = action
+    panel.append(el)
   }
-  const manual = button('Use manual pairing', async () => {
+  if (retry) button('Retry', () => location.reload())
+  else {
+    const link = document.createElement('a')
+    link.href = CONNECT_ORIGIN + '/login'
+    link.textContent = 'Sign in with Google'
+    panel.append(link)
+  }
+  button('Use manual pairing', async () => {
     await disconnect()
-    params.delete('connect')
-    history.replaceState(null, '', location.pathname + (params.size ? '?' + params : '') + location.hash)
+    history.replaceState(null, '', '/')
     startOrca()
   })
-  panel.append(manual)
-  const signout = button('Sign out', async () => {
-    status.textContent = 'Signing out…'
-    const revoked = await disconnect()
-    try {
-      const logout = await post(CONNECT_ORIGIN + '/logout')
-      if (!logout.ok && logout.status !== 401) throw new Error('Could not sign out from Connect.')
-      await showConnect(revoked ? 'Signed out.' : 'Signed out. Could not confirm machine revocation.')
-    } catch (error) { status.textContent = error.message }
-  })
-  panel.append(signout)
-  try {
-    const response = await request(CONNECT_ORIGIN + '/machines')
-    if (response.status === 401) {
-      status.textContent = message || 'Sign in to choose a machine.'
-      const link = document.createElement('a')
-      link.href = CONNECT_ORIGIN + '/login'
-      link.textContent = 'Sign in with Google'
-      if (!machine) signout.remove()
-      status.after(link)
-      return
-    }
-    if (!response.ok) throw new Error('Could not load machines.')
-    const machines = await response.json()
-    if (!Array.isArray(machines)) throw new Error('Invalid machine list.')
-    status.textContent = message || (machines.length ? 'Choose a machine.' : 'No machines available.')
-    for (const entry of machines) {
-      if (typeof entry.id !== 'string' || typeof entry.name !== 'string' || !validOrigin(entry.origin)) continue
-      status.after(button(entry.name, async () => {
-        status.textContent = 'Connecting…'
-        for (const el of panel.querySelectorAll("button")) el.disabled = true
-        try {
-          const ticketResponse = await post(CONNECT_ORIGIN + '/ticket', { id: entry.id })
-          if (!ticketResponse.ok) throw new Error('Could not get a connection ticket.')
-          const { ticket } = await ticketResponse.json()
-          if (typeof ticket !== 'string') throw new Error('Invalid connection ticket.')
-          const pairResponse = await post(entry.origin + '/pair', { ticket })
-          if (!pairResponse.ok) throw new Error('Could not pair with machine.')
-          const { pairingUrl } = await pairResponse.json()
-          if (typeof pairingUrl !== 'string' || !pairingUrl.startsWith('orca://pair')) throw new Error('Invalid pairing link.')
-          if (machine && machine.origin !== entry.origin) await disconnect()
-          localStorage.removeItem(ENVIRONMENT_KEY)
-          localStorage.setItem(MANAGED_KEY, JSON.stringify({ id: entry.id, origin: entry.origin }))
-          history.replaceState(null, '', location.pathname + '#pairing=' + encodeURIComponent(pairingUrl))
-          startOrca()
-        } catch (error) {
-          status.textContent = error.message || 'Connection failed.'
-          for (const el of panel.querySelectorAll('button')) el.disabled = false
-        }
-      }))
-    }
-  } catch (error) { status.textContent = error.message || 'Could not reach Connect.' }
+  if (retry || machine) button('Sign out', signOut)
+  root.replaceChildren(panel)
+}
+async function pair(entry) {
+  const ticketResponse = await post(CONNECT_ORIGIN + '/ticket', { id: entry.id })
+  if (!ticketResponse.ok) throw Error('Could not authorize the connection.')
+  const { ticket } = await ticketResponse.json()
+  const response = await post(entry.origin + '/pair', { ticket })
+  if (!response.ok) throw Error('Machine unavailable.')
+  const { pairingUrl } = await response.json()
+  if (typeof pairingUrl !== 'string' || !pairingUrl.startsWith('orca://pair')) throw Error('Invalid pairing link.')
+  if (machine && machine.origin !== entry.origin) await disconnect()
+  localStorage.removeItem(ENVIRONMENT_KEY)
+  localStorage.setItem(MANAGED_KEY, JSON.stringify(entry))
+  localStorage.setItem(LAST_KEY, entry.id)
+  machine = entry
+  history.replaceState(null, '', '/#pairing=' + encodeURIComponent(pairingUrl))
+  startOrca()
 }
 async function main() {
-  if (manage) return showConnect()
-  if (machine) {
-    try {
-      const response = await request(machine.origin + '/session')
-      if (response.ok) return startOrca()
-      return showConnect(response.status === 401 ? 'Your machine session expired. Connect again.' : 'Could not check your machine session.')
-    } catch { return showConnect('Could not reach your machine. Connect again when it is available.') }
+  if (params.has('signedout') || params.has('unconfirmed')) {
+    history.replaceState(null, '', '/')
+    return show(params.has('signedout') ? 'Signed out.' : 'Signed out. Could not confirm machine revocation.')
   }
-  if (localStorage.getItem(ENVIRONMENT_KEY) || location.hash || ['pairing', 'pair', 'code', 'token'].some(key => params.has(key))) return startOrca()
-  return showConnect()
+  const target = params.get('machine')
+  if (!target && !params.has('connect') && !machine && (localStorage.getItem(ENVIRONMENT_KEY) ||
+      location.hash || ['pairing', 'pair', 'code', 'token'].some(key => params.has(key)))) return startOrca()
+  if (machine && (!target || target === machine.id) && localStorage.getItem(ENVIRONMENT_KEY)) {
+    const session = await request(machine.origin + '/session').catch(() => null)
+    if (session?.ok) {
+      history.replaceState(null, '', '/')
+      return startOrca()
+    }
+  }
+  const machines = await list()
+  if (!machines) return show('Sign in to open your workspace.')
+  if (!machines.length) return show('No linked machines. Run orca-connect link on your machine.', true)
+  const preferred = target || machine?.id || localStorage.getItem(LAST_KEY)
+  const candidates = machines.sort((a,b) => Number(b.id === preferred) - Number(a.id === preferred))
+  const status = document.createElement('main')
+  status.className = 'orca-connect'
+  status.textContent = 'Opening Orca…'
+  root.replaceChildren(status)
+  for (const entry of candidates) {
+    if (target && entry.id !== target) continue
+    try { await pair(entry); return } catch {}
+  }
+  show('Could not reach your linked machine.', true)
 }
-main().catch(() => showConnect('Could not start Connect.'))
+main().catch(() => show('Could not reach Orca Connect.', true))
