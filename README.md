@@ -30,6 +30,13 @@ publishes on pushes to master. See [Pages Git integration](https://developers.cl
 Use [the production client](https://orca.r45.qzz.io/) for Google sign-in.
 Sign-in pairs the browser with all linked machines concurrently. Open Settings → Remote Orca Servers
 to see the paired hosts or sign out. Manual pairing is also available.
+Browser sessions expire after 90 days of inactivity. Opening the workspace
+renews the relay and linked machine cookies. An active tab also renews them
+on interaction once a day. The relay stores session hashes in PostgreSQL.
+Each gateway stores keyed hashes and device IDs in
+`~/.config/orca-connect/sessions.sqlite`. Keep that file across upgrades.
+Pairing tickets still expire in 60 seconds.
+
 The pages.dev preview doesn't have production CORS access.
 
 The independent relay at `orca-relay.r45.qzz.io` runs on Bull. From

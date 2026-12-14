@@ -70,6 +70,23 @@ async function pair(machine) {
   if (!pairingUrl?.startsWith('orca://pair')) throw Error('Invalid pairing')
   return { ...machine, pairingUrl }
 }
+// Long-lived tabs can stay on the same WebSocket for months. Renew only
+// after activity, so a forgotten background tab can still expire.
+function renewOnActivity() {
+  let next = Date.now() + 24 * 60 * 60 * 1000
+  async function renew() {
+    if (Date.now() < next || document.hidden) return
+    next = Date.now() + 60 * 60 * 1000
+    try {
+      const response = await request(relay + '/machines')
+      if (!response.ok) return
+      await Promise.allSettled(machines.map(m => request(m.origin + '/session')))
+      next = Date.now() + 24 * 60 * 60 * 1000
+    } catch { /* Retry on later activity if the network is down. */ }
+  }
+  for (const event of ['pointerdown', 'keydown', 'focus']) window.addEventListener(event, renew)
+  document.addEventListener('visibilitychange', renew)
+}
 async function main() {
   if (params.has('signedout') || params.has('unconfirmed')) {
     history.replaceState(null, '', '/')
@@ -90,6 +107,7 @@ async function main() {
   machines = (await response.json()).filter(m => typeof m.id === 'string' && typeof m.name === 'string' &&
     /^https:\/\/prod-[a-f0-9]{16}\.r45\.qzz\.io$/.test(m.origin))
   const results = await Promise.allSettled(machines.map(pair))
+  renewOnActivity()
   window.orcaConnect = {
     machines: results.map((result,i) => result.status === 'fulfilled' ? result.value : machines[i]),
     signOut

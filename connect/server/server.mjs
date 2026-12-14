@@ -16,7 +16,11 @@ for (const value of [WEB_ORIGIN, CONNECT_ORIGIN]) {
 const pool = new pg.Pool({ connectionString: DATABASE_URL })
 const clerk = createClerkClient({secretKey: process.env.CLERK_SECRET_KEY, publishableKey: process.env.CLERK_PUBLISHABLE_KEY})
 const logins = new Map()
-const sessions = new Map()
+const sessionAge = 90 * 24 * 60 * 60
+const digest = token => createHash('sha256').update(token).digest()
+await pool.query(`CREATE TABLE IF NOT EXISTS browser_sessions (
+  token_hash bytea PRIMARY KEY, owner_id text NOT NULL, expires_at timestamptz NOT NULL
+)`)
 const random = () => randomBytes(32).toString('base64url')
 const cookie = (name, value, age) => `${name}=${value}; Path=/; Max-Age=${age}; Secure; HttpOnly; SameSite=Lax`
 const getCookie = (req, name) => (req.headers.cookie ?? '').split(';').map(s => s.trim()).find(s => s.startsWith(`${name}=`))?.slice(name.length + 1)
@@ -52,7 +56,6 @@ async function bodyJson(req) {
 const server = http.createServer(async (req, res) => {
   try {
     clearExpired(logins)
-    clearExpired(sessions)
     const url = new URL(req.url, CONNECT_ORIGIN)
     const origin = req.headers.origin
     if (origin === WEB_ORIGIN) {
@@ -108,19 +111,31 @@ const server = http.createServer(async (req, res) => {
       const { payload } = await jwtVerify(token.id_token, jwks, { issuer, audience: CLIENT_ID, requiredClaims: ['exp', 'iat', 'sub', 'nonce'] })
       if (payload.nonce !== login.nonce || payload.sub !== OWNER_ID) return reply(res, 403, { error: 'Forbidden' })
       const session = random()
-      sessions.set(session, { expires: Date.now() + 3600_000 })
-      res.setHeader('Set-Cookie', [cookie('orca_login', '', 0), cookie('orca_session', session, 3600)])
+      await pool.query('DELETE FROM browser_sessions WHERE expires_at <= now()')
+      await pool.query(
+        'INSERT INTO browser_sessions (token_hash, owner_id, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3))',
+        [digest(session), OWNER_ID, sessionAge]
+      )
+      res.setHeader('Set-Cookie', [cookie('orca_login', '', 0), cookie('orca_session', session, sessionAge)])
       res.writeHead(302, { Location: `${WEB_ORIGIN}/`, 'Cache-Control': 'no-store' })
       return res.end()
     }
     const sessionId = getCookie(req, 'orca_session')
     if (req.method === 'POST' && url.pathname === '/logout') {
-      sessions.delete(sessionId)
+      if (sessionId) await pool.query('DELETE FROM browser_sessions WHERE token_hash = $1', [digest(sessionId)])
       res.setHeader('Set-Cookie', cookie('orca_session', '', 0))
       return reply(res, 200, { ok: true })
     }
     if ((req.method === 'GET' && url.pathname === '/machines') || (req.method === 'POST' && url.pathname === '/ticket')) {
-      if (!sessions.has(sessionId)) return reply(res, 401, { error: 'Unauthorized' })
+      if (origin !== WEB_ORIGIN) return reply(res, 403, { error: 'Forbidden' })
+      if (!sessionId) return reply(res, 401, { error: 'Unauthorized' })
+      const renewed = await pool.query(
+        `UPDATE browser_sessions SET expires_at = now() + make_interval(secs => $3)
+         WHERE token_hash = $1 AND owner_id = $2 AND expires_at > now()`,
+        [digest(sessionId), OWNER_ID, sessionAge]
+      )
+      if (!renewed.rowCount) return reply(res, 401, { error: 'Unauthorized' })
+      res.setHeader('Set-Cookie', cookie('orca_session', sessionId, sessionAge))
       if (url.pathname === '/machines') {
         const result = await pool.query('SELECT id, name, origin FROM machines WHERE owner_id = $1 AND dns_record_id IS NOT NULL ORDER BY id', [OWNER_ID])
         return reply(res, 200, result.rows)
