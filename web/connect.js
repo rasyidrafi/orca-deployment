@@ -90,13 +90,13 @@ async function main() {
   machines = (await response.json()).filter(m => typeof m.id === 'string' && typeof m.name === 'string' &&
     /^https:\/\/prod-[a-f0-9]{16}\.r45\.qzz\.io$/.test(m.origin))
   const results = await Promise.allSettled(machines.map(pair))
-  const unavailable = machines.filter((_,i) => results[i].status === 'rejected')
-  if (machines.length && unavailable.length === machines.length) {
-    return show('Linked machines are unavailable.', () => location.reload())
-  }
   window.orcaConnect = {
     machines: results.map((result,i) => result.status === 'fulfilled' ? result.value : machines[i]),
     signOut
+  }
+  if (machines.length && results.every(result => result.status === 'rejected') &&
+      !Object.keys(localStorage).some(k => k.startsWith(storageKey + '.manual.'))) {
+    return show('Linked machines are unavailable.', () => location.reload())
   }
   startOrca()
 }
