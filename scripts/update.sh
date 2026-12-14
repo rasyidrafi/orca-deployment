@@ -2,7 +2,7 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
-git submodule update --init --depth 1 -- orca
+git submodule update --init --checkout --depth 1 -- orca
 mkdir -p .build
 stage=$(mktemp -d "$root/.build/source.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT

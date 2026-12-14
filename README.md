@@ -15,7 +15,7 @@ repository**. Authorize GitHub for `rasyidrafi/orca-deployment`.
 | Production branch | `master` |
 | Framework preset | None |
 | Root directory | Leave blank (repository root) |
-| Build command | `./scripts/build.sh` |
+| Build command | `bash scripts/build.sh` |
 | Build output directory | `dist` |
 | Build image | v3 |
 | Environment variable | `PNPM_VERSION=12.18.0` |
@@ -37,7 +37,8 @@ HTTPS origin lets the browser reuse its existing pairing.
 Run `./scripts/build.sh` with Git, Bash, tar, Python 3 and the Node/pnpm
 versions above. With mise installed, run
 `mise exec node@24 pnpm@12.18.0 -- ./scripts/build.sh`.
-The script initializes the pinned public submodule, exports its source to
+The initial Git checkout skips Orca. The build explicitly fetches the pinned
+submodule at depth one, exports its source to
 `.build/orca`, applies the source patches, installs locked dependencies and
 runs upstream `pnpm run build:web`. Only the finished `dist/` is published.
 It includes the upstream license, PWA metadata, overlay styles, Pages
