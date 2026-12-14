@@ -8,11 +8,7 @@ from urllib.parse import urlsplit
 
 UPSTREAM = 'http://100.113.177.81:6768'
 # Versioned imports bypass immutable JS caches. Unknown builds use stock Orca.
-LAUNCH_GATE = b'children:[d?(0,$.jsxs)($.Fragment,{children:[(0,$.jsx)(xi,{...T.default,id:T.default.targetSectionId'
 PATCHES = {
-    '/assets/settings-interface-secondary-section-renderers-DPKaQPKv.js': [
-        (LAUNCH_GATE, LAUNCH_GATE.replace(b'[d?', b'[1?')),
-    ],
     '/assets/launch-ai-vault-session-and-reveal-DMIYTAdL.js': [
         # Browser history has no desktop-local host. Keep runtime and SSH hosts.
         (b'r({id:Qe,label:l(Qe)}),i?.kind===`ssh`', b'i?.kind===`ssh`'),
