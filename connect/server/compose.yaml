@@ -1,0 +1,9 @@
+services:
+  orca-connect:
+    build: .
+    env_file: server.env
+    restart: unless-stopped
+networks:
+  default:
+    external: true
+    name: t3-deployment_default

@@ -18,12 +18,19 @@ cp -- "$root/.build/orca/LICENSE" "$stage/LICENSE.txt"
 cp -- "$root/pages/"{404.html,_headers,_redirects} "$stage/"
 mkdir -p "$stage/pwa"
 cp -a "$root/proxy/pwa/." "$stage/pwa/"
+cp -a "$root/web" "$stage/connect"
 python3 - "$stage/web-index.html" <<'PY'
 from pathlib import Path
 import sys
+import re
 path = Path(sys.argv[1])
 html = path.read_text()
-head = '''<link rel="manifest" href="/pwa/manifest.webmanifest">
+pattern = r'<script type="module" crossorigin src="([^"]+)"></script>'
+html, count = re.subn(pattern, r'<script defer src="/connect/connect.js" data-boot="\1"></script>', html)
+if count != 1:
+    raise SystemExit('Expected exactly one web entry script')
+head = '''<link rel="stylesheet" href="/connect/connect.css">
+    <link rel="manifest" href="/pwa/manifest.webmanifest">
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f5f5">
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#2a2a2a">
     <link rel="apple-touch-icon" href="/pwa/icon-192.png">

@@ -1,0 +1,127 @@
+import http from 'node:http'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { createRemoteJWKSet, jwtVerify } from 'jose'
+import pg from 'pg'
+
+const issuer = 'https://clerk.t3.r45.qzz.io'
+const { DATABASE_URL, CLIENT_ID, CLIENT_SECRET, OWNER_ID, WEB_ORIGIN, CONNECT_ORIGIN } = process.env
+for (const [key, value] of Object.entries({ DATABASE_URL, CLIENT_ID, CLIENT_SECRET, OWNER_ID, WEB_ORIGIN, CONNECT_ORIGIN })) {
+  if (!value) throw new Error(`${key} is required`)
+}
+for (const value of [WEB_ORIGIN, CONNECT_ORIGIN]) {
+  if (new URL(value).origin !== value || !value.startsWith('https://')) throw new Error('Origins must be HTTPS origins without a trailing slash')
+}
+const pool = new pg.Pool({ connectionString: DATABASE_URL })
+const logins = new Map()
+const sessions = new Map()
+const random = () => randomBytes(32).toString('base64url')
+const cookie = (name, value, age) => `${name}=${value}; Path=/; Max-Age=${age}; Secure; HttpOnly; SameSite=Lax`
+const getCookie = (req, name) => (req.headers.cookie ?? '').split(';').map(s => s.trim()).find(s => s.startsWith(`${name}=`))?.slice(name.length + 1)
+const clearExpired = (map) => { for (const [key, value] of map) if (value.expires <= Date.now()) map.delete(key) }
+const reply = (res, status, body) => {
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+  res.end(JSON.stringify(body))
+}
+let discovery
+async function oidc() {
+  if (!discovery) {
+    discovery = (async () => {
+      const response = await fetch(`${issuer}/.well-known/openid-configuration`)
+      if (!response.ok) throw new Error('OIDC discovery failed')
+      const config = await response.json()
+      if (config.issuer !== issuer) throw new Error('Unexpected OIDC issuer')
+      for (const key of ['authorization_endpoint', 'token_endpoint', 'jwks_uri']) {
+        if (new URL(config[key]).protocol !== 'https:') throw new Error('OIDC endpoint must use HTTPS')
+      }
+      return { config, jwks: createRemoteJWKSet(new URL(config.jwks_uri)) }
+    })().catch(error => { discovery = undefined; throw error })
+  }
+  return discovery
+}
+async function bodyJson(req) {
+  let data = ''
+  for await (const chunk of req) {
+    data += chunk
+    if (Buffer.byteLength(data) > 8192) throw new Error('Body too large')
+  }
+  return JSON.parse(data)
+}
+const server = http.createServer(async (req, res) => {
+  try {
+    clearExpired(logins)
+    clearExpired(sessions)
+    const url = new URL(req.url, CONNECT_ORIGIN)
+    const origin = req.headers.origin
+    if (origin === WEB_ORIGIN) {
+      res.setHeader('Access-Control-Allow-Origin', WEB_ORIGIN)
+      res.setHeader('Access-Control-Allow-Credentials', 'true')
+      res.setHeader('Vary', 'Origin')
+    }
+    if (req.method === 'OPTIONS') {
+      if (origin !== WEB_ORIGIN) return reply(res, 403, { error: 'Forbidden' })
+      res.writeHead(204, { 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' })
+      return res.end()
+    }
+    if (req.method === 'POST' && origin !== WEB_ORIGIN) return reply(res, 403, { error: 'Forbidden' })
+    if (req.method === 'GET' && url.pathname === '/login') {
+      const { config } = await oidc()
+      const state = random(), verifier = random(), nonce = random()
+      logins.set(state, { verifier, nonce, expires: Date.now() + 10 * 60_000 })
+      const authorize = new URL(config.authorization_endpoint)
+      authorize.search = new URLSearchParams({ client_id: CLIENT_ID, redirect_uri: `${CONNECT_ORIGIN}/callback`, response_type: 'code', scope: 'openid', state, nonce, code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' })
+      res.setHeader('Set-Cookie', cookie('orca_login', state, 600))
+      res.writeHead(302, { Location: authorize.toString(), 'Cache-Control': 'no-store' })
+      return res.end()
+    }
+    if (req.method === 'GET' && url.pathname === '/callback') {
+      const state = url.searchParams.get('state')
+      const login = logins.get(state)
+      if (state) logins.delete(state)
+      res.setHeader('Set-Cookie', cookie('orca_login', '', 0))
+      if (!state || state !== getCookie(req, 'orca_login') || !login || !url.searchParams.get('code')) return reply(res, 400, { error: 'Invalid login' })
+      const { config, jwks } = await oidc()
+      const tokenResponse = await fetch(config.token_endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Basic ${Buffer.from(`${encodeURIComponent(CLIENT_ID)}:${encodeURIComponent(CLIENT_SECRET)}`).toString('base64')}` },
+        body: new URLSearchParams({ grant_type: 'authorization_code', code: url.searchParams.get('code'), redirect_uri: `${CONNECT_ORIGIN}/callback`, code_verifier: login.verifier })
+      })
+      if (!tokenResponse.ok) return reply(res, 401, { error: 'Authentication failed' })
+      const token = await tokenResponse.json()
+      const { payload } = await jwtVerify(token.id_token, jwks, { issuer, audience: CLIENT_ID, requiredClaims: ['exp', 'iat', 'sub', 'nonce'] })
+      if (payload.nonce !== login.nonce || payload.sub !== OWNER_ID) return reply(res, 403, { error: 'Forbidden' })
+      const session = random()
+      sessions.set(session, { expires: Date.now() + 3600_000 })
+      res.setHeader('Set-Cookie', [cookie('orca_login', '', 0), cookie('orca_session', session, 3600)])
+      res.writeHead(302, { Location: `${WEB_ORIGIN}/`, 'Cache-Control': 'no-store' })
+      return res.end()
+    }
+    const sessionId = getCookie(req, 'orca_session')
+    if (req.method === 'POST' && url.pathname === '/logout') {
+      sessions.delete(sessionId)
+      res.setHeader('Set-Cookie', cookie('orca_session', '', 0))
+      return reply(res, 200, { ok: true })
+    }
+    if ((req.method === 'GET' && url.pathname === '/machines') || (req.method === 'POST' && url.pathname === '/ticket')) {
+      if (!sessions.has(sessionId)) return reply(res, 401, { error: 'Unauthorized' })
+      if (url.pathname === '/machines') {
+        const result = await pool.query('SELECT id, name, origin FROM machines ORDER BY id')
+        return reply(res, 200, result.rows)
+      }
+      let body
+      try { body = await bodyJson(req) } catch { return reply(res, 400, { error: 'Invalid JSON' }) }
+      if (!body || typeof body.id !== 'string') return reply(res, 400, { error: 'Invalid id' })
+      const result = await pool.query('SELECT id, secret FROM machines WHERE id = $1', [body.id])
+      if (!result.rows.length) return reply(res, 404, { error: 'Machine not found' })
+      const machine = result.rows[0]
+      const payload = Buffer.from(JSON.stringify({ id: machine.id, exp: Math.floor(Date.now() / 1000) + 60, nonce: random() })).toString('base64url')
+      const signature = createHmac('sha256', machine.secret).update(payload).digest('base64url')
+      return reply(res, 200, { ticket: `${payload}.${signature}` })
+    }
+    return reply(res, 404, { error: 'Not found' })
+  } catch (error) {
+    console.error('Connect request failed:', error.message)
+    if (!res.headersSent) reply(res, 500, { error: 'Internal server error' })
+    else res.destroy()
+  }
+})
+server.listen(8080, '0.0.0.0', () => console.log('Connect server listening on port 8080'))
