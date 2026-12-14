@@ -1,0 +1,129 @@
+diff --git a/src/shared/execution-host/execution-host.ts b/src/shared/execution-host/execution-host.ts
+index 123ea14..10e4f44 100644
+--- a/src/shared/execution-host/execution-host.ts
++++ b/src/shared/execution-host/execution-host.ts
+@@ -40,6 +40,9 @@ export function getCurrentLocalPlatform(): NodeJS.Platform | null {
+ }
+
+ export function getLocalExecutionHostLabel(platform: NodeJS.Platform | null = null): string {
++  if (isWebExecutionHostClient()) {
++    return 'Paired server'
++  }
+   const localPlatform = platform ?? getCurrentLocalPlatform()
+   if (localPlatform === 'darwin') {
+     return 'Local Mac'
+@@ -53,6 +56,14 @@ export function getLocalExecutionHostLabel(platform: NodeJS.Platform | null = nu
+   return 'This computer'
+ }
+
++/** The browser's local route is an alias for its paired server, not the browser's OS. */
++export function isWebExecutionHostClient(): boolean {
++  const client = (globalThis as { window?: { __ORCA_WEB_CLIENT__?: boolean; location?: { pathname?: unknown } } }).window
++  const pathname = client?.location?.pathname
++  return Boolean(client?.__ORCA_WEB_CLIENT__) ||
++    (typeof pathname === 'string' && pathname.endsWith('/web-index.html'))
++}
++
+ /** Trims a stored id; blank is absent, since no write path normalizes it. */
+ export function normalizeHostPart(value: string | null | undefined): string | null {
+   return value?.trim() || null
+diff --git a/src/shared/execution-host/managed-orcad-execution-host.ts b/src/shared/execution-host/managed-orcad-execution-host.ts
+index 1e3164d..3732b70 100644
+--- a/src/shared/execution-host/managed-orcad-execution-host.ts
++++ b/src/shared/execution-host/managed-orcad-execution-host.ts
+@@ -1,5 +1,7 @@
+ /** SSH and its managed server are one machine in pickers. Keep both ownership ids in the registry; expand each picker selection to both. */
+ import {
++  isWebExecutionHostClient,
++  LOCAL_EXECUTION_HOST_ID,
+   toRuntimeExecutionHostId,
+   toSshExecutionHostId,
+   type ExecutionHostId
+@@ -75,7 +77,10 @@ export function isMergedAwayExecutionHost(host: MergedExecutionHost): boolean {
+
+ /** The rows a picker shows: one per machine. */
+ export function pickerExecutionHosts<T extends MergedExecutionHost>(hosts: readonly T[]): T[] {
+-  return hosts.filter((host) => !isMergedAwayExecutionHost(host))
++  const visible = hosts.filter((host) => !isMergedAwayExecutionHost(host))
++  return isWebExecutionHostClient() && visible.some((host) => host.id.startsWith('runtime:'))
++    ? visible.filter((host) => host.id !== LOCAL_EXECUTION_HOST_ID)
++    : visible
+ }
+
+ /** Indexes hosts by id, with a merged-away id resolving to the row that stands for it. */
+diff --git a/src/renderer/src/components/right-sidebar/ai-vault/scope/ai-vault-host-scope.ts b/src/renderer/src/components/right-sidebar/ai-vault/scope/ai-vault-host-scope.ts
+index 1ebb25b..8d70448 100644
+--- a/src/renderer/src/components/right-sidebar/ai-vault/scope/ai-vault-host-scope.ts
++++ b/src/renderer/src/components/right-sidebar/ai-vault/scope/ai-vault-host-scope.ts
+@@ -1,3 +1,4 @@
++import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+ import { onWorkspaceCleanupRunFinished } from '@/components/workspace-cleanup/events/workspace-cleanup-run-finished-window-event'
+ import { getAiVaultResumeWorkspaceExecutionHostId } from '@/lib/agent-session/resume/history/ai-vault-resume-target'
+@@ -156,7 +157,9 @@ export function resolveAiVaultHostScopeDefaults(
+     activeExecutionHostScope,
+     defaultExecutionHostScope:
+       activeExecutionHostScope ??
+-      (workspaceHostUnresolved ? ALL_EXECUTION_HOSTS_SCOPE : LOCAL_EXECUTION_HOST_ID)
++      (workspaceHostUnresolved || isWebClientLocation()
++        ? ALL_EXECUTION_HOSTS_SCOPE
++        : LOCAL_EXECUTION_HOST_ID)
+   }
+ }
+
+@@ -187,7 +190,9 @@ export function buildAiVaultHostScopeOptions(args: {
+     ? parseExecutionHostId(args.activeExecutionHostScope)
+     : null
+
+-  add({ id: LOCAL_EXECUTION_HOST_ID, label: getExecutionHostLabel(LOCAL_EXECUTION_HOST_ID) })
++  if (!isWebClientLocation()) {
++    add({ id: LOCAL_EXECUTION_HOST_ID, label: getExecutionHostLabel(LOCAL_EXECUTION_HOST_ID) })
++  }
+   if (activeHost?.kind === 'ssh') {
+     add({ id: activeHost.id, label: getExecutionHostLabel(activeHost.id) })
+   }
+diff --git a/src/renderer/src/components/bots/bot-create-hosts.ts b/src/renderer/src/components/bots/bot-create-hosts.ts
+index 9a05831..ad4d5ef 100644
+--- a/src/renderer/src/components/bots/bot-create-hosts.ts
++++ b/src/renderer/src/components/bots/bot-create-hosts.ts
+@@ -1,4 +1,5 @@
+ // The computers New bot can make a bot on, why the others can't yet, and whose Orca account each runs under.
++import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+ import { translate } from '@/i18n/i18n'
+ import { useTranslate, type Translate } from '@/i18n/use-translate'
+@@ -107,7 +108,9 @@ export function botCreateHosts(input: BotCreateHostsInput): BotCreateHost[] {
+   return [
+     {
+       hostId: LOCAL_EXECUTION_HOST_ID,
+-      label: translateHostDisplayLabel(registry[0], input.t),
++      label: isWebClientLocation() && runtimes.length === 1
++        ? runtimes[0].label
++        : translateHostDisplayLabel(registry[0], input.t),
+       platform: getRendererAppPlatform()
+     },
+     ...runtimes,
+diff --git a/src/renderer/src/components/bots/BotComputerPicker.tsx b/src/renderer/src/components/bots/BotComputerPicker.tsx
+index 2ffc83b..3451069 100644
+--- a/src/renderer/src/components/bots/BotComputerPicker.tsx
++++ b/src/renderer/src/components/bots/BotComputerPicker.tsx
+@@ -1,4 +1,5 @@
+ // New bot's Computer field: ready computers first, then the rest with their fix (Reconnect, Update).
++import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+ import React, { useEffect, useState } from 'react'
+ import { ServerOff } from 'lucide-react'
+ import { noHostsMatchLabel } from '@/components/host-picker/host-picker-copy'
+@@ -94,7 +95,12 @@ export function BotComputerPicker({
+   }
+
+   const rows = botCreateHostRows(
+-    hosts,
++    isWebClientLocation() && runtimeEnvironments.length === 1
++      ? hosts.filter((entry) =>
++          entry.hostId === host.hostId ||
++          (entry.hostId !== LOCAL_EXECUTION_HOST_ID && entry.environmentId !== runtimeEnvironments[0].id)
++        )
++      : hosts,
+     {
+       readyAtOpen,
+       otherAccountOf: hostChoice.otherAccountOf,

@@ -1,30 +1,56 @@
-# Orca web deployment
+# Orca Web on Cloudflare Pages
 
-The localhost proxy serves Orca's web assets through Cloudflare Tunnel. The
-browser connects separately to the runtime over Tailscale WSS. Keep the
-tunnel pointed at 127.0.0.1:6768, and keep the runtime private.
+This repository builds a static Orca PWA. The browser pairs directly with
+one Orca runtime over WSS. Pages serves files only. It needs no runtime
+address, pairing token, tunnel, Worker or API proxy.
 
-The proxy adds install metadata and overlay CSS to the upstream HTML.
-Chrome and Edge can install the site from the address bar. Use the title
-bar toggle to show or hide browser chrome. The page follows the device
-color scheme. The manifest supplies a light fallback during startup.
+## Connect GitHub once
 
-Deploy to the existing user service from this checkout:
+In Cloudflare **Workers & Pages → Create application**, follow **Continue to
+Pages** (or **Get started** next to Pages), then **Import an existing Git
+repository**. Authorize GitHub for `rasyidrafi/orca-deployment`.
 
-```sh
-install -d ~/.local/bin/pwa
-install -m 644 proxy/pwa/* ~/.local/bin/pwa/
-install -m 755 proxy/orca-web-static-proxy.py ~/.local/bin/
-systemctl --user restart orca-web-static.service
-```
+| Pages setting | Value |
+| --- | --- |
+| Production branch | `master` |
+| Framework preset | None |
+| Root directory | Leave blank (repository root) |
+| Build command | `./scripts/build.sh` |
+| Build output directory | `dist` |
+| Build image | v3 |
+| Environment variable | `PNPM_VERSION=12.18.0` |
+| Environment variable | `SKIP_DEPENDENCY_INSTALL=1` |
 
-The orca submodule tracks upstream source for reference. Updating the
-runtime is separate. After updates, check the manifest link, installation,
-pairing screen, and connected title bar. The icons are resized from
-orca/resources/app-icons/orca-blue.png.
+The root `.node-version` pins Node 24. Apply the variables to preview builds
+too if enabled. The script installs the pinned workspace itself. Pages
+publishes on pushes to master. See [Pages Git integration](https://developers.cloudflare.com/pages/get-started/git-integration/).
 
-The proxy remaps versioned Orca 1.4.310 modules for web host selection.
-It removes the desktop-local entry from session history and shared pickers,
-and shows the paired server once in New Bot while retaining its internal
-local route for imports. Check these menus after upgrades. New chunk names
-load upstream behavior until the patches are updated.
+Test the pages.dev URL first. It has its own browser storage, so a new
+pairing there is expected. Keep your device connected to Tailscale and use
+the runtime's private WSS pairing link. For cutover, add the original
+hostname under Pages Custom domains and replace its old tunnel route.
+Keep the private runtime and Tailscale Serve running. Reusing the original
+HTTPS origin lets the browser reuse its existing pairing.
+
+## Build and update
+
+Run `./scripts/build.sh` with Git, Bash, tar, Python 3 and the Node/pnpm
+versions above. With mise installed, run
+`mise exec node@24 pnpm@12.18.0 -- ./scripts/build.sh`.
+The script initializes the pinned public submodule, exports its source to
+`.build/orca`, applies the source patches, installs locked dependencies and
+runs upstream `pnpm run build:web`. Only the finished `dist/` is published.
+It includes the upstream license, PWA metadata, overlay styles, Pages
+redirects and cache rules. The legacy Python proxy is not used.
+
+To upgrade, fetch the matching runtime tag inside `orca`, check it out
+detached, then `git add orca` **before** building. The script uses the
+submodule revision in the Git index. A patch conflict stops the build.
+Check pairing, session history, New Bot and both sidebar states in the
+installed PWA before pushing. The runtime is upgraded separately.
+
+The web patches keep the paired server's internal local route for bot
+imports, remove duplicate desktop host choices and skip a desktop-only
+Linear listener. Chat preferences retain upstream behavior. The client
+needs no connection to open its pairing screen. Terminals, agents, files
+and Git require the paired machine.
