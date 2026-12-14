@@ -1,24 +1,22 @@
 @media (display-mode: window-controls-overlay) {
-  /* Chrome can report zero geometry while the overlay is opening. */
+  /* Use Orca's existing spacers, including the floating sidebar toggle. */
   :root {
-    --orca-bar: max(36px, env(titlebar-area-height, 0px));
-    --orca-content: calc(100dvh - var(--orca-bar));
+    --window-controls-leading-width: env(titlebar-area-x, 0px) !important;
+    --window-controls-width: max(0px, 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 240px))) !important;
+    --window-controls-height: max(36px, env(titlebar-area-height, 0px)) !important;
+    --app-header-height: var(--window-controls-height);
   }
 
-  body::before {
-    content: "";
-    display: block;
-    height: var(--orca-bar);
-    background: #f5f5f5;
-    -webkit-app-region: drag;
-    app-region: drag;
+  /* The web build omits the desktop spacer in the main title bar. */
+  .app-layout:not(:has([data-right-sidebar-open])) .titlebar:not(:has(.window-controls-titlebar-spacer)) {
+    padding-right: var(--window-controls-width);
   }
 
-  @media (prefers-color-scheme: dark) {
-    body::before { background: #2a2a2a; }
+  [data-right-sidebar-open] {
+    min-width: calc(124px + var(--window-controls-width));
   }
 
-  /* Keep the whole workspace below native controls, including both sidebars. */
-  #root, #root .app-layout { height: var(--orca-content); }
-  #root > .min-h-dvh { min-height: var(--orca-content); }
+  .right-sidebar-header-drag button, .titlebar button {
+    -webkit-app-region: no-drag;
+  }
 }

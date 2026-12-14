@@ -17,7 +17,7 @@ HEAD = b'''<link rel="manifest" href="/pwa/manifest.webmanifest">
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f5f5">
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#2a2a2a">
     <link rel="apple-touch-icon" href="/pwa/icon-192.png">
-    <link rel="stylesheet" href="/pwa/overlay.css?v=2">
+    <link rel="stylesheet" href="/pwa/overlay.css?v=3">
   </head>'''
 
 class Handler(BaseHTTPRequestHandler):
