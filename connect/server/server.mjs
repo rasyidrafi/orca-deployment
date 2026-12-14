@@ -1,3 +1,5 @@
+import { createClerkClient } from '@clerk/backend'
+import { provision, unlink } from './provision.mjs'
 import http from 'node:http'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
@@ -12,6 +14,7 @@ for (const value of [WEB_ORIGIN, CONNECT_ORIGIN]) {
   if (new URL(value).origin !== value || !value.startsWith('https://')) throw new Error('Origins must be HTTPS origins without a trailing slash')
 }
 const pool = new pg.Pool({ connectionString: DATABASE_URL })
+const clerk = createClerkClient({secretKey: process.env.CLERK_SECRET_KEY, publishableKey: process.env.CLERK_PUBLISHABLE_KEY})
 const logins = new Map()
 const sessions = new Map()
 const random = () => randomBytes(32).toString('base64url')
@@ -62,6 +65,21 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(204, { 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' })
       return res.end()
     }
+    if (req.method === 'POST' && ['/link', '/unlink'].includes(url.pathname)) {
+      if (origin || !req.headers.authorization?.startsWith('Bearer ')) return reply(res, 401, {})
+      const state = await clerk.authenticateRequest(new Request(CONNECT_ORIGIN, {
+        headers: { Authorization: req.headers.authorization }
+      }), { acceptsToken: 'oauth_token' })
+      const auth = state.toAuth()
+      if (!state.isAuthenticated || auth?.userId !== OWNER_ID || auth.clientId !== process.env.CLI_CLIENT_ID) return reply(res, 403, {})
+      const { id, name } = await bodyJson(req)
+      if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) return reply(res, 400, {})
+      if (url.pathname === '/unlink') {
+        await unlink(pool, OWNER_ID, id)
+        return reply(res, 200, { ok: true })
+      }
+      return reply(res, 200, await provision(pool, OWNER_ID, id, name))
+    }
     if (req.method === 'POST' && origin !== WEB_ORIGIN) return reply(res, 403, { error: 'Forbidden' })
     if (req.method === 'GET' && url.pathname === '/login') {
       const { config } = await oidc()
@@ -104,13 +122,13 @@ const server = http.createServer(async (req, res) => {
     if ((req.method === 'GET' && url.pathname === '/machines') || (req.method === 'POST' && url.pathname === '/ticket')) {
       if (!sessions.has(sessionId)) return reply(res, 401, { error: 'Unauthorized' })
       if (url.pathname === '/machines') {
-        const result = await pool.query('SELECT id, name, origin FROM machines ORDER BY id')
+        const result = await pool.query('SELECT id, name, origin FROM machines WHERE owner_id = $1 AND dns_record_id IS NOT NULL ORDER BY id', [OWNER_ID])
         return reply(res, 200, result.rows)
       }
       let body
       try { body = await bodyJson(req) } catch { return reply(res, 400, { error: 'Invalid JSON' }) }
       if (!body || typeof body.id !== 'string') return reply(res, 400, { error: 'Invalid id' })
-      const result = await pool.query('SELECT id, secret FROM machines WHERE id = $1', [body.id])
+      const result = await pool.query('SELECT id, secret FROM machines WHERE id = $1 AND owner_id = $2 AND dns_record_id IS NOT NULL', [body.id, OWNER_ID])
       if (!result.rows.length) return reply(res, 404, { error: 'Machine not found' })
       const machine = result.rows[0]
       const payload = Buffer.from(JSON.stringify({ id: machine.id, exp: Math.floor(Date.now() / 1000) + 60, nonce: random() })).toString('base64url')

@@ -1,4 +1,4 @@
-const CONNECT_ORIGIN = 'https://orca-connect.r45.qzz.io'
+const CONNECT_ORIGIN = 'https://orca-relay.r45.qzz.io'
 const MANAGED_KEY = 'orca.connect.machine.v1'
 const ENVIRONMENT_KEY = 'orca.web.runtimeEnvironment.v1'
 const boot = document.currentScript.dataset.boot

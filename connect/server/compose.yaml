@@ -1,9 +1,28 @@
+name: orca-relay
 services:
-  orca-connect:
+  relay:
     build: .
     env_file: server.env
     restart: unless-stopped
-networks:
-  default:
-    external: true
-    name: t3-deployment_default
+    depends_on:
+      postgres:
+        condition: service_healthy
+  postgres:
+    image: postgres:17-alpine
+    env_file: postgres.env
+    restart: unless-stopped
+    volumes:
+      - data:/var/lib/postgresql/data
+      - ./registry.sql:/docker-entrypoint-initdb.d/registry.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "orca"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    env_file: tunnel.env
+    restart: unless-stopped
+volumes:
+  data:
