@@ -28,7 +28,7 @@ async function signOut() {
   ])
   for (const machine of machines) localStorage.removeItem(key(machine))
   if (!responses[0].value?.ok) return show('Could not sign out. Retry sign-out.', signOut)
-  location.replace('/?signedout')
+  location.replace(responses.some(r => !r.value?.ok) ? '/?unconfirmed' : '/?signedout')
 }
 function show(message, retry) {
   const panel = document.createElement('main')
@@ -71,9 +71,9 @@ async function pair(machine) {
   return { ...machine, pairingUrl }
 }
 async function main() {
-  if (params.has('signedout')) {
+  if (params.has('signedout') || params.has('unconfirmed')) {
     history.replaceState(null, '', '/')
-    return show('Signed out.')
+    return show(params.has('signedout') ? 'Signed out.' : 'Signed out. Some machines could not confirm revocation.')
   }
   if (location.hash || ['pairing','pair','code','token'].some(key => params.has(key))) return startOrca()
   if (localStorage.getItem('orca.connect.machine.v1')) {
@@ -90,6 +90,10 @@ async function main() {
   machines = (await response.json()).filter(m => typeof m.id === 'string' && typeof m.name === 'string' &&
     /^https:\/\/prod-[a-f0-9]{16}\.r45\.qzz\.io$/.test(m.origin))
   const results = await Promise.allSettled(machines.map(pair))
+  const unavailable = machines.filter((_,i) => results[i].status === 'rejected')
+  if (machines.length && unavailable.length === machines.length) {
+    return show('Linked machines are unavailable.', () => location.reload())
+  }
   window.orcaConnect = {
     machines: results.map((result,i) => result.status === 'fulfilled' ? result.value : machines[i]),
     signOut

@@ -1,3 +1,60 @@
+diff --git a/src/renderer/src/components/settings/runtime-environments/server-rows/runtime-server-row-menu.tsx b/src/renderer/src/components/settings/runtime-environments/server-rows/runtime-server-row-menu.tsx
+index 8fce39a..ed67799 100644
+--- a/src/renderer/src/components/settings/runtime-environments/server-rows/runtime-server-row-menu.tsx
++++ b/src/renderer/src/components/settings/runtime-environments/server-rows/runtime-server-row-menu.tsx
+@@ -40,7 +40,7 @@ type RuntimeServerRowMenuProps = {
+   onCheckForUpdates?: (options: UpdateCheckOptions) => void
+   onSshAccess: () => void
+   onToggleDetails: () => void
+-  onRemove: () => void
++  onRemove?: () => void
+ }
+ 
+ export function RuntimeServerRowMenuItems({
+@@ -128,10 +128,10 @@ export function RuntimeServerRowMenuItems({
+       </DropdownMenuItem>
+       <DropdownMenuSeparator />
+       {managedItems}
+-      <DropdownMenuItem variant="destructive" disabled={isBusy} onSelect={onRemove}>
++      {onRemove ? <DropdownMenuItem variant="destructive" disabled={isBusy} onSelect={onRemove}>
+         <Trash2 />
+         {t('auto.components.settings.serverList.remove', 'Remove…')}
+-      </DropdownMenuItem>
++      </DropdownMenuItem> : <DropdownMenuItem disabled>Managed by Orca Connect</DropdownMenuItem>}
+     </>
+   )
+ }
+diff --git a/src/renderer/src/components/settings/runtime-environments/server-rows/runtime-server-row.tsx b/src/renderer/src/components/settings/runtime-environments/server-rows/runtime-server-row.tsx
+index c057400..ca995ef 100644
+--- a/src/renderer/src/components/settings/runtime-environments/server-rows/runtime-server-row.tsx
++++ b/src/renderer/src/components/settings/runtime-environments/server-rows/runtime-server-row.tsx
+@@ -118,6 +118,8 @@ export function RuntimeServerRow({
+   const menuTriggerRef = useRef<HTMLButtonElement>(null)
+   const [sshDialogOpen, setSshDialogOpen] = useState(false)
+   const [expanded, setExpanded] = useState(false)
++  const connect = (window as unknown as { orcaConnect?: { machines: { id: string }[] } }).orcaConnect
++  const linked = connect?.machines.some(machine => environment.id === 'web-' + machine.id)
+   const row = useRuntimeServerRowState(environment, details)
+   const managedForgettable = managed ? managedServerForgettable(managed, row.serverReplaced) : false
+   const actionBusy = connecting || switching || disconnecting || removing
+@@ -361,7 +363,7 @@ export function RuntimeServerRow({
+               !row.isReachable && canConnect && primary !== 'connect' && primary !== 'retry'
+             }
+             showDisconnect={row.isReachable}
+-            showMakeDefault={Boolean(onMakeDefault) && !isActive}
++            showMakeDefault={!connect && Boolean(onMakeDefault) && !isActive}
+             showMakeLocalDefault={Boolean(onMakeLocalDefault) && isActive}
+             sshAccessLinked={showSshAccess ? Boolean(sshAccess) : null}
+             detailsExpanded={expanded}
+@@ -388,7 +390,7 @@ export function RuntimeServerRow({
+               setSshDialogOpen(true)
+             }}
+             onToggleDetails={() => setExpanded((v) => !v)}
+-            onRemove={() => onRemove(environment)}
++            onRemove={linked ? undefined : () => onRemove(environment)}
+           />
+         }
+         footer={footer}
 diff --git a/src/renderer/src/web/main.tsx b/src/renderer/src/web/main.tsx
 index 6e8b096..c12b64e 100644
 --- a/src/renderer/src/web/main.tsx
@@ -28,7 +85,7 @@ index 6e8b096..c12b64e 100644
        <I18nProvider>
          <WebRootBoundary />
 diff --git a/src/renderer/src/web/pairing/web-runtime-environment.ts b/src/renderer/src/web/pairing/web-runtime-environment.ts
-index 8dd6fec..d0f163f 100644
+index 8dd6fec..3b21b5c 100644
 --- a/src/renderer/src/web/pairing/web-runtime-environment.ts
 +++ b/src/renderer/src/web/pairing/web-runtime-environment.ts
 @@ -8,7 +8,7 @@ import {
@@ -40,7 +97,7 @@ index 8dd6fec..d0f163f 100644
  import { readWebDeviceKeySupport } from '../runtime/security/web-device-key-support'
  import { MIGRATED_DEVICE_TOKEN_PREFIX } from '../runtime/security/web-runtime-credential-source'
  import { createNonSecureContextUuid as createBrowserUuid } from '../../../../shared/identifiers/non-secure-context-uuid'
-@@ -33,14 +33,67 @@ export type StoredWebRuntimeEnvironment = Omit<PublicKnownRuntimeEnvironment, 'e
+@@ -33,14 +33,75 @@ export type StoredWebRuntimeEnvironment = Omit<PublicKnownRuntimeEnvironment, 'e
  
  const ENVIRONMENT_STORAGE_KEY = 'orca.web.runtimeEnvironment.v1'
  
@@ -48,7 +105,9 @@ index 8dd6fec..d0f163f 100644
 +// The entry is absent for session-only pairings; callers must not assume a cookie
 +// alone means that a usable pairing is stored in this browser.
 +const managedStorageKey = (environmentId: string): string =>
-+  `${ENVIRONMENT_STORAGE_KEY}.${environmentId}`
++  managedMachines()?.some(machine => `web-${machine.id}` === environmentId)
++    ? `${ENVIRONMENT_STORAGE_KEY}.${environmentId}`
++    : `${ENVIRONMENT_STORAGE_KEY}.manual.${environmentId}`
 +
 +export const managedEnvironments = new Map<string, StoredWebRuntimeEnvironment>()
 +
@@ -64,6 +123,12 @@ index 8dd6fec..d0f163f 100644
 +  const machines = managedMachines()
 +  if (!machines) return
 +  managedEnvironments.clear()
++  const manualPrefix = ENVIRONMENT_STORAGE_KEY + '.manual.'
++  for (const key of Object.keys(window.localStorage)) {
++    if (!key.startsWith(manualPrefix)) continue
++    const manual = readEnvironment(key)
++    if (manual && key === manualPrefix + manual.id) managedEnvironments.set(manual.id, manual)
++  }
 +  for (const machine of machines) {
 +    const id = `web-${machine.id}`
 +    const candidate = readEnvironment(managedStorageKey(id))
@@ -109,7 +174,7 @@ index 8dd6fec..d0f163f 100644
    if (!raw) {
      return null
    }
-@@ -82,6 +135,23 @@ export function readStoredWebRuntimeEnvironment(): StoredWebRuntimeEnvironment |
+@@ -82,6 +143,23 @@ export function readStoredWebRuntimeEnvironment(): StoredWebRuntimeEnvironment |
  }
  
  export function saveStoredWebRuntimeEnvironment(environment: StoredWebRuntimeEnvironment): void {
@@ -133,7 +198,7 @@ index 8dd6fec..d0f163f 100644
    if (environment.sessionOnly) {
      sessionEnvironment = environment
      // Why: a new session pairing replaces whatever older pairing (and its code) was stored.
-@@ -123,7 +193,16 @@ function pairingRevision(environment: StoredWebRuntimeEnvironment): number {
+@@ -123,7 +201,16 @@ function pairingRevision(environment: StoredWebRuntimeEnvironment): number {
    return environment.pairingRevision ?? environment.createdAt
  }
  
@@ -151,6 +216,47 @@ index 8dd6fec..d0f163f 100644
    sessionEnvironment = null
    window.localStorage.removeItem(ENVIRONMENT_STORAGE_KEY)
  }
+diff --git a/src/renderer/src/web/preload-api/preferences/web-preferences-store.ts b/src/renderer/src/web/preload-api/preferences/web-preferences-store.ts
+index a424139..75aa3a8 100644
+--- a/src/renderer/src/web/preload-api/preferences/web-preferences-store.ts
++++ b/src/renderer/src/web/preload-api/preferences/web-preferences-store.ts
+@@ -93,6 +93,7 @@ export function getStoredSettings(): GlobalSettings {
+       // localStorage must not stop the web client. The next settings read retries it.
+     }
+   }
++  if ('orcaConnect' in window) delete migratedStored.activeRuntimeEnvironmentId
+   const settings = mergeSettings(
+     {
+       ...defaults,
+@@ -133,6 +134,7 @@ function settleRuntimeSettings(patch: Partial<GlobalSettings>): GlobalSettings {
+ 
+ export async function getRuntimeBackedStoredSettings(): Promise<GlobalSettings> {
+   const local = getStoredSettings()
++  if ('orcaConnect' in window) return local
+   const requestedEnvironment = requireActiveEnvironmentOrNull()
+   const requestedSiteOwner = zcodePlanSiteOwner(requestedEnvironment)
+   if (!requestedEnvironment) {
+@@ -217,6 +219,7 @@ export function settingsForActiveVisibilityOwner(settings: GlobalSettings): Glob
+ export async function syncRuntimeBackedSettings(
+   updates: Partial<GlobalSettings>
+ ): Promise<GlobalSettings> {
++  if ('orcaConnect' in window) return getStoredSettings()
+   const requestedEnvironment = requireActiveEnvironmentOrNull()
+   if (requestedEnvironment) {
+     const runtimeUpdates: Partial<GlobalSettings> = {}
+diff --git a/src/renderer/src/web/preload-api/preferences/web-settings-api.ts b/src/renderer/src/web/preload-api/preferences/web-settings-api.ts
+index af69e8b..b30c3b5 100644
+--- a/src/renderer/src/web/preload-api/preferences/web-settings-api.ts
++++ b/src/renderer/src/web/preload-api/preferences/web-settings-api.ts
+@@ -50,7 +50,7 @@ export function createWebSettingsApi(): Pick<Partial<PreloadApi>, 'agentAwake'>
+       },
+       set: async (updates) => {
+         const sanitizedUpdates = stripRetiredWebChatSettings(updates)
+-        const runtimeEnvironment = requireActiveEnvironmentOrNull()
++        const runtimeEnvironment = 'orcaConnect' in window ? null : requireActiveEnvironmentOrNull()
+         delete sanitizedUpdates.activeRuntimeEnvironmentId
+         if (
+           'worktreeVisibilityDefaults' in sanitizedUpdates &&
 diff --git a/src/renderer/src/web/preload-api/runtime/web-runtime-environments-api.ts b/src/renderer/src/web/preload-api/runtime/web-runtime-environments-api.ts
 index 5342883..6dc8605 100644
 --- a/src/renderer/src/web/preload-api/runtime/web-runtime-environments-api.ts
