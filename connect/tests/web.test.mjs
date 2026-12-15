@@ -60,3 +60,38 @@ test('sign-out waits for new device pairing and logs out the new session', async
   await out
   assert.ok(calls.includes(machine.origin+'/logout'))
 })
+
+test('manual refresh shares polling work and pairs only new machines without a page reload', async () => {
+  const second = {id:'2',name:'two',origin:'https://prod-2222222222222222.r45.qzz.io'}
+  const calls = []
+  const {connect,refresh,events} = await boot(async url => {
+    calls.push(url)
+    if (url.endsWith('/machines')) return Response.json([machine])
+    if (url.endsWith('/catalog')) return Response.json([machine,second])
+    if (url.endsWith('/session')) return Response.json({})
+    if (url.endsWith('/ticket')) return Response.json({ticket:'ok'})
+    if (url === second.origin+'/pair') return Response.json({pairingUrl:'orca://pair?code=two'})
+    throw Error('Unexpected request')
+  })
+  await Promise.all([refresh(),connect.refresh()])
+  assert.equal(calls.filter(url=>url.endsWith('/catalog')).length,1)
+  assert.equal(connect.machines[1].pairingUrl,'orca://pair?code=two')
+  assert.deepEqual(events,['orca-connect-catalog'])
+  await connect.refresh()
+  assert.equal(calls.filter(url=>url.endsWith('/pair')).length,1)
+})
+test('manual refresh preserves the list on failure and can be retried', async () => {
+  let status = 503
+  const {connect} = await boot(async url => {
+    if (url.endsWith('/machines')) return Response.json([machine])
+    if (url.endsWith('/session')) return Response.json({})
+    return Response.json([], {status})
+  })
+  assert.equal(await connect.refresh(),'failed')
+  status = 401
+  assert.equal(await connect.refresh(),'expired')
+  assert.equal(connect.machines[0].id,machine.id)
+  status = 200
+  await connect.refresh()
+  assert.equal(connect.machines.length,0)
+})

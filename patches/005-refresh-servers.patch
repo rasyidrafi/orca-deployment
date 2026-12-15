@@ -1,0 +1,72 @@
+--- a/src/renderer/src/components/settings/runtime-environments/catalog/RuntimeEnvironmentsPane.tsx
++++ b/src/renderer/src/components/settings/runtime-environments/catalog/RuntimeEnvironmentsPane.tsx
+@@ -206,7 +206,7 @@
+
+       {/* Default-host deep links land on the list, where each row's menu changes the default. */}
+       <div data-settings-section="default-runtime" className="scroll-mt-8 space-y-2">
+-        <RuntimeServerListHeader />
++        <RuntimeServerListHeader onRefresh={loadEnvironments} />
+         <RuntimeServerList
+           environments={environments}
+           detailsByEnvironmentId={detailsByEnvironmentId}
+--- a/src/renderer/src/components/settings/runtime-environments/server-rows/runtime-server-list-header.tsx
++++ b/src/renderer/src/components/settings/runtime-environments/server-rows/runtime-server-list-header.tsx
+@@ -1,4 +1,6 @@
+-import { useRef } from 'react'
++import { useRef, useState } from 'react'
++import { RefreshCw } from 'lucide-react'
++import { toast } from 'sonner'
+ import { useTranslate } from '@/i18n/use-translate'
+ import { useAppStore } from '@/store/index'
+ import { useRemoteServerUpdates } from '@/runtime/hosts/updates/use-remote-server-updates'
+@@ -9,7 +11,30 @@
+ import { openRemoteServerUpdateDialog } from '../updates/RemoteServerUpdateDialog'
+
+ /** The Servers caption: update status beside the label, Add server on the row's right edge. */
+-export function RuntimeServerListHeader(): React.JSX.Element {
++export function RuntimeServerListHeader({ onRefresh }: { onRefresh?: () => Promise<void> }): React.JSX.Element {
++  const [refreshing, setRefreshing] = useState(false)
++  const connect = (window as Window & {
++    orcaConnect?: { refresh?: () => Promise<'expired' | 'failed' | 'partial' | undefined> }
++  }).orcaConnect
++  async function refreshServers(): Promise<void> {
++    if (!connect?.refresh || refreshing) return
++    setRefreshing(true)
++    try {
++      const status = await connect.refresh()
++      if (status === 'expired') {
++        toast.error('Sign in to Orca Connect again to refresh servers.')
++        return
++      }
++      if (status === 'failed') {
++        toast.error('Could not refresh servers. Try again.')
++        return
++      }
++      await onRefresh?.()
++      if (status === 'partial') toast.warning('Some servers are unavailable. Orca will retry automatically.')
++    } finally {
++      setRefreshing(false)
++    }
++  }
+   const t = useTranslate()
+   const remoteServerUpdates = useRemoteServerUpdates()
+   const running = useAppStore((state) => state.remoteServerUpdatesRunning)
+@@ -84,7 +109,17 @@
+           </>
+         ) : null}
+       </div>
+-      <RuntimeAddServerMenu />
++      <div className="flex shrink-0 items-center gap-2">
++        {connect?.refresh && (
++          <Button type="button" variant="outline" size="xs" disabled={refreshing}
++            aria-label="Refresh servers" aria-busy={refreshing} title="Refresh servers"
++            onClick={() => void refreshServers()}>
++            <RefreshCw aria-hidden className={refreshing ? 'size-3.5 animate-spin' : 'size-3.5'} />
++            <span className="hidden sm:inline">Refresh</span>
++          </Button>
++        )}
++        <RuntimeAddServerMenu />
++      </div>
+     </div>
+   )
+ }

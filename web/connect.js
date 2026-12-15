@@ -109,8 +109,8 @@ function watchCatalog(results) {
   async function refresh() {
     if (document.hidden || signingOut) return
     try {
-      const response = await request(relay + '/catalog')
-      if (!response.ok) return
+      const response = await request(relay + '/catalog', {cache:'no-store'})
+      if (!response.ok) return response.status === 401 ? 'expired' : 'failed'
       const next = validMachines(await response.json())
       const added = next.filter(m => retry.has(m.id) || !machines.some(old => old.id === m.id))
       if (!added.length && JSON.stringify(next) === JSON.stringify(machines)) return
@@ -128,13 +128,16 @@ function watchCatalog(results) {
       machines = next
       window.orcaConnect.machines = next.map(m => updates.get(m.id) || m)
       window.dispatchEvent(new Event('orca-connect-catalog'))
-    } catch { /* Keep the current workspaces during a transient outage. */ }
+      if (paired.some(result => result.status === 'rejected')) return 'partial'
+    } catch { return 'failed' }
   }
   const trigger = () => {
     if (!discovering) discovering = refresh().finally(() => { discovering = undefined })
+    return discovering
   }
   setInterval(trigger,20000)
   document.addEventListener('visibilitychange',trigger)
+  return trigger
 }
 async function main() {
   if (params.has('signedout') || params.has('unconfirmed')) {
@@ -163,9 +166,9 @@ async function main() {
       if (!res.ok) throw Error('Could not load account')
       return res.json()
     },
+    refresh: watchCatalog(results),
     signOut
   }
-  watchCatalog(results)
   startOrca()
 }
 main().catch(() => show('Could not reach Orca Connect.', () => location.reload()))
