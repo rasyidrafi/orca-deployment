@@ -194,17 +194,21 @@ async function unlink() {
   console.log('Unlinked this machine.')
 }
 try {
+  if (process.argv[2] === '--auto-approve' && process.argv.length === 3) process.argv.splice(2,1,'auto-approve','on')
   const command = process.argv[2]
   await init()
-  if (['list','allow','revoke','rename','sync'].includes(command)) {
+  if (['list','allow','revoke','rename','sync','auto-approve'].includes(command)) {
     const value = process.argv[3]
     if (process.argv.length !== (['list','sync'].includes(command) ? 3 : 4)) throw Error('Expected list, sync, allow <ID>, revoke <ID> or rename <name>')
+    if (command === 'auto-approve' && !['on','off'].includes(value)) throw Error('Usage: orca-connect auto-approve on|off')
     const raw = await read('agent.env')
     if (!raw) throw Error('Link this machine first')
     const env = parseEnv(raw)
     const rows = await registry(env,command === 'sync' ? 'list' : command,value)
+    const self = rows.find(row => row.id === env.MACHINE_ID)
+    if (self?.auto_approve !== undefined) console.log('Auto-approve:', self.auto_approve ? 'on (same-account machines)' : 'off')
     for (const row of rows) {
-      const state = row.id === env.MACHINE_ID ? 'local' : row.allowed ? row.incoming ? 'approved' : 'waiting' : row.incoming ? 'requested' : 'pending'
+      const state = row.id === env.MACHINE_ID ? 'local' : row.blocked ? 'blocked' : row.allowed ? row.incoming ? 'approved' : 'waiting' : row.incoming ? 'requested' : 'pending'
       console.log(row.id, row.online ? 'online ' : 'offline', state.padEnd(10), row.name.replace(/[^a-zA-Z0-9_.-]/g,'-'))
     }
     if (command !== 'list') {

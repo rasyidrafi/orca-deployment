@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if (( $# > 1 )) || [[ $# == 1 && $1 != --auto-approve ]]; then
+  echo 'Usage: install.sh [--auto-approve]' >&2
+  exit 1
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 units="$HOME/.config/systemd/user"
 mkdir -p "$units" "$HOME/.local/bin"
@@ -40,3 +44,12 @@ RestartSec=5
 WantedBy=default.target
 UNIT
 systemctl --user daemon-reload
+
+if [[ ${1:-} == --auto-approve ]]; then
+  if [[ ! -s "$HOME/.config/orca-connect/agent.env" ]]; then
+    "$node" "$here/cli.mjs" connect
+  fi
+  systemctl --user enable --now orca-connect orca-connect-tunnel
+  systemctl --user restart orca-connect
+  "$HOME/.local/bin/orca-connect" auto-approve on
+fi

@@ -3,6 +3,10 @@
 set -euo pipefail
 (
 umask 077
+if (( $# > 1 )) || [[ $# == 1 && $1 != --auto-approve ]]; then
+  echo 'Usage: install.sh [--auto-approve]' >&2
+  exit 1
+fi
 version=@VERSION@
 case "$(uname -sm)" in
   'Linux x86_64') arch=amd64; hash=@AMD64@ ;;
@@ -43,6 +47,10 @@ for name in orca-ide orca; do
     ln -s "$base/current/server/bin/orca-ide" "$bin/$name"
   fi
 done
-echo 'Installed. Run ~/.local/bin/orca-connect to sign in and start the server.'
+if [[ ${1:-} == --auto-approve ]]; then
+  "$bin/orca-connect" --auto-approve
+else
+  echo 'Installed. Run ~/.local/bin/orca-connect to sign in and start the server.'
+fi
 case ":$PATH:" in *":$bin:"*) ;; *) echo 'For short commands add ~/.local/bin to PATH with export PATH="$HOME/.local/bin:$PATH"' ;; esac
 )

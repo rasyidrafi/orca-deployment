@@ -21,6 +21,11 @@ globalThis.fetch = async (url, options) => {
     case '/token': return Response.json({access_token:'test', expires_in:300})
     case '/link': return Response.json({id:JSON.parse(options.body).id, origin, secret:'test', tunnelToken:'test'})
     case '/session': return network('http://127.0.0.1:6770/session',options)
+    case '/peers': {
+      const {id,action,target} = JSON.parse(options.body)
+      if (action !== 'auto-approve' || target !== 'on') throw Error('Unexpected policy')
+      return Response.json([{id,name:'test',online:true,auto_approve:true}])
+    }
     case '/unlink': return Response.json({ok:true})
     default: throw Error('Unexpected request')
   }
@@ -45,7 +50,8 @@ SH
 printf '#!/bin/sh\necho yes\n' > "$HOME/.local/bin/loginctl"
 chmod +x "$HOME/.local/bin/"{systemctl,loginctl}
 export NODE_OPTIONS=--import=/tmp/mock.mjs
-orca-connect
+bash /release/install.sh --auto-approve > /tmp/setup.log
+grep -q "Auto-approve: on" /tmp/setup.log
 NODE_OPTIONS='' "$app/node" --input-type=module <<'JS'
 import {createHmac, randomUUID} from 'node:crypto'
 import {readFileSync} from 'node:fs'

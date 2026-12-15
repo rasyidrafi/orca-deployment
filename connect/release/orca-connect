@@ -11,18 +11,18 @@ cli() { "$app/node" "$app/cli.mjs" "$@"; }
 ctl() { systemctl --user "$@"; }
 fail() { echo "orca-connect: $*" >&2; exit 1; }
 usage() {
-  echo 'Usage: orca-connect [link|login|list|sync|allow ID|revoke ID|rename NAME|status|start|stop|restart|logs|unlink|--version]'
+  echo 'Usage: orca-connect [--auto-approve|auto-approve on|off|link|login|list|sync|allow ID|revoke ID|rename NAME|status|start|stop|restart|logs|unlink|--version]'
   echo 'Run without arguments to sign in, register this machine and start Orca.'
 }
 case ${1:-} in
-  list|sync|allow|revoke|rename) cli "$@"; exit ;;
+  list|sync|allow|revoke|rename|auto-approve) cli "$@"; exit ;;
 esac
 [[ $# -le 1 ]] || { usage; exit 1; }
 case ${1:-link} in
   --version|-v) cat "$app/VERSION" "$app/server/VERSION"; exit ;;
   --help|-h|help) usage; exit ;;
   login) cli login; exit ;;
-  link|status|start|stop|restart|logs|unlink) ;;
+  --auto-approve|link|status|start|stop|restart|logs|unlink) ;;
   *) usage; exit 1 ;;
 esac
 ctl show-environment >/dev/null || fail 'A systemd user session is required. Log in directly with SSH as the VPS user.'
@@ -89,3 +89,4 @@ if [[ $(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null || true) != 
 fi
 echo 'Checking server and tunnel...'
 cli ready
+if [[ ${1:-} == --auto-approve ]]; then cli auto-approve on; fi

@@ -83,7 +83,7 @@ data live outside the versioned install. The installer preserves existing
 The bundled CLI always lives at
 `~/.local/share/orca-connect/current/server/bin/orca-ide`.
 
-### Cross-machine orchestration (v1.1.0)
+### Cross-machine orchestration
 
 Run the installer and launcher above on each host, including existing v1.0
 machines. Use the same configured owner account. The machine ID is retained.
@@ -92,7 +92,21 @@ The gateway synchronizes every 12 seconds. Use `orca-connect list` for the
 latest registry and gateway heartbeat status.
 
 Treat approval as full access to the other Linux user's projects, credentials
-and shell. Verify the full ID on each machine. Both machines must approve.
+and shell. Verify the full ID on each machine. Both machines must approve. Manual approval is the default.
+
+To automatically approve current and future machines registered to the same
+account, run the following on each trusted machine. This installs the bundle,
+starts the services, and enables automatic approval after sign-in.
+
+```bash
+curl -fsSL https://github.com/rasyidrafi/orca-deployment/releases/latest/download/install.sh | bash -s -- --auto-approve
+```
+
+On a linked v1.2+ host, use `orca-connect auto-approve on` or
+`orca-connect auto-approve off`. Check the setting with `orca-connect list`.
+The relay remembers the choice across reinstalls. Turning it off preserves
+explicit approvals. A host in manual mode can still request access to an
+auto-approving host with one local `allow`. For manual approval on both sides:
 
 ```bash
 # On Bull
@@ -116,7 +130,9 @@ repositories or provider sign-ins. Peer entries use `connect-<name>-<short-id>`.
 Use `orca-connect rename <name>` to change the local registry name. Renaming
 recreates the remote environment, so finish active dispatches first.
 
-Run `orca-connect revoke <peer-ID>` on either side to clear both grants.
+Run `orca-connect revoke <peer-ID>` on either side to block the peer in both
+directions, even with auto-approval on. Only `allow` on the blocking host
+clears that block. Blocks apply to the registered machine ID until unlink.
 Unlink removes all grants for that machine. The gateway drops peer sockets
 when it sees revocation or its 45-second lease expires. Revoking access does
 not terminate work already running on another computer. Registry discovery

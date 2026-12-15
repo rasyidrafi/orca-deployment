@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-version=1.1.0
+version=1.2.0
 orca=1.4.310
 tunnel=2026.12.0
 out="$PWD/../../dist/connect-release"

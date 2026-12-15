@@ -42,7 +42,16 @@ trap 'docker logs "$a" 2>&1 | tail -18; docker logs "$b" 2>&1 | tail -18; docker
 cli "$a" allow "$bid"
 sync
 if orca "$b" host list | grep -q connect-; then exit 1; fi
-cli "$b" allow "$aid"
+cli "$b" --auto-approve | grep 'Auto-approve: on'
+cli "$b" list | grep 'approved'
+cli "$b" auto-approve off | grep 'requested'
+cli "$b" auto-approve on | grep 'approved'
+cli "$b" revoke "$aid" | grep 'blocked'
+cli "$a" allow "$bid" | grep 'waiting'
+cli "$b" allow "$aid" | grep 'approved'
+sql "DELETE FROM peer_permissions"
+cli "$a" auto-approve on | grep 'approved'
+cli "$b" list | grep 'approved'
 sync
 sync
 sleep 4
@@ -70,7 +79,8 @@ launch_worker "$b" "$a" connect-alpha-aaaaaaaa &
 second=$!
 wait "$first"
 wait "$second"
-cli "$a" revoke "$bid"
+cli "$a" revoke "$bid" | grep 'blocked'
+cli "$b" allow "$aid" | grep 'waiting'
 sync
 sleep 2
 if orca "$b" host list | grep -q connect-; then exit 1; fi
