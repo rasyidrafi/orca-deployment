@@ -5,6 +5,9 @@ const params = new URLSearchParams(location.search)
 const storageKey = 'orca.web.runtimeEnvironment.v1'
 const key = machine => storageKey + '.web-' + machine.id
 let machines = []
+let signingOut = false
+let discovering
+let renewing
 
 function request(url, options = {}) {
   return fetch(url, { credentials: 'include', signal: AbortSignal.timeout(12000), ...options })
@@ -22,6 +25,8 @@ function startOrca() {
   document.head.append(script)
 }
 async function signOut() {
+  signingOut = true
+  await Promise.allSettled([discovering, renewing])
   const responses = await Promise.allSettled([
     post(relay + '/logout'),
     ...machines.map(machine => post(machine.origin + '/logout'))
@@ -56,7 +61,8 @@ function show(message, retry) {
   if (retry && retry !== signOut) button('Sign out', signOut)
   root.replaceChildren(panel)
 }
-async function pair(machine) {
+async function pair(machine, attempts = 6) {
+  if (signingOut) throw Error("Signing out")
   if (localStorage.getItem(key(machine))) {
     const session = await request(machine.origin + '/session')
     if (session.ok) return machine
@@ -65,6 +71,10 @@ async function pair(machine) {
   if (!grant.ok) throw Error('Authorization failed')
   const { ticket } = await grant.json()
   const response = await post(machine.origin + '/pair', { ticket })
+  if (response.status === 409 && attempts > 0) {
+    await new Promise(resolve => setTimeout(resolve,1500))
+    return pair(machine, attempts-1)
+  }
   if (!response.ok) throw Error('Pairing failed')
   const { pairingUrl } = await response.json()
   if (!pairingUrl?.startsWith('orca://pair')) throw Error('Invalid pairing')
@@ -75,7 +85,7 @@ async function pair(machine) {
 function renewOnActivity() {
   let next = Date.now() + 24 * 60 * 60 * 1000
   async function renew() {
-    if (Date.now() < next || document.hidden) return
+    if (signingOut || Date.now() < next || document.hidden) return
     next = Date.now() + 60 * 60 * 1000
     try {
       const response = await request(relay + '/machines')
@@ -84,8 +94,47 @@ function renewOnActivity() {
       next = Date.now() + 24 * 60 * 60 * 1000
     } catch { /* Retry on later activity if the network is down. */ }
   }
-  for (const event of ['pointerdown', 'keydown', 'focus']) window.addEventListener(event, renew)
-  document.addEventListener('visibilitychange', renew)
+  const trigger = () => {
+    if (!renewing) renewing = renew().finally(() => { renewing = undefined })
+  }
+  for (const event of ['pointerdown','keydown','focus']) window.addEventListener(event, trigger)
+  document.addEventListener('visibilitychange',trigger)
+}
+function validMachines(rows) {
+  return rows.filter(m => typeof m.id === 'string' && typeof m.name === 'string' &&
+    /^https:\/\/prod-[a-f0-9]{16}\.r45\.qzz\.io$/.test(m.origin))
+}
+function watchCatalog(results) {
+  const retry = new Set(machines.filter((_,i) => results[i].status === 'rejected').map(m => m.id))
+  async function refresh() {
+    if (document.hidden || signingOut) return
+    try {
+      const response = await request(relay + '/catalog')
+      if (!response.ok) return
+      const next = validMachines(await response.json())
+      const added = next.filter(m => retry.has(m.id) || !machines.some(old => old.id === m.id))
+      if (!added.length && JSON.stringify(next) === JSON.stringify(machines)) return
+      if (signingOut) return
+      const paired = await Promise.allSettled(added.map(m => pair(m)))
+      const updates = new Map()
+      paired.forEach((result,i) => {
+        const id = added[i].id
+        if (result.status === 'fulfilled') {
+          retry.delete(id)
+          updates.set(id,result.value)
+        } else retry.add(id)
+      })
+      for (const old of machines) if (!next.some(m => m.id === old.id)) localStorage.removeItem(key(old))
+      machines = next
+      window.orcaConnect.machines = next.map(m => updates.get(m.id) || m)
+      window.dispatchEvent(new Event('orca-connect-catalog'))
+    } catch { /* Keep the current workspaces during a transient outage. */ }
+  }
+  const trigger = () => {
+    if (!discovering) discovering = refresh().finally(() => { discovering = undefined })
+  }
+  setInterval(trigger,20000)
+  document.addEventListener('visibilitychange',trigger)
 }
 async function main() {
   if (params.has('signedout') || params.has('unconfirmed')) {
@@ -104,18 +153,19 @@ async function main() {
     return show('Sign in to open your workspace.')
   }
   if (!response.ok) throw Error('Failed to load links')
-  machines = (await response.json()).filter(m => typeof m.id === 'string' && typeof m.name === 'string' &&
-    /^https:\/\/prod-[a-f0-9]{16}\.r45\.qzz\.io$/.test(m.origin))
-  const results = await Promise.allSettled(machines.map(pair))
+  machines = validMachines(await response.json())
+  const results = await Promise.allSettled(machines.map(m => pair(m)))
   renewOnActivity()
   window.orcaConnect = {
     machines: results.map((result,i) => result.status === 'fulfilled' ? result.value : machines[i]),
+    profile: async () => {
+      const res = await request(relay + '/account')
+      if (!res.ok) throw Error('Could not load account')
+      return res.json()
+    },
     signOut
   }
-  if (machines.length && results.every(result => result.status === 'rejected') &&
-      !Object.keys(localStorage).some(k => k.startsWith(storageKey + '.manual.'))) {
-    return show('Linked machines are unavailable.', () => location.reload())
-  }
+  watchCatalog(results)
   startOrca()
 }
 main().catch(() => show('Could not reach Orca Connect.', () => location.reload()))

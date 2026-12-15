@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { registry } from './registry.mjs'
+import { parseEnv } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import { hostname, homedir } from 'node:os'
 import { join, delimiter } from 'node:path'
@@ -137,7 +139,7 @@ async function ready() {
       const response = await fetch(origin + '/session', {
         headers: { Origin: 'https://orca.r45.qzz.io' }, signal: AbortSignal.timeout(3000)
       })
-      if (response.status === 401 && response.headers.get('access-control-allow-origin') === 'https://orca.r45.qzz.io') {
+      if (response.status === 401 && response.headers.get('x-orca-connect-peers') === '1' && response.headers.get('access-control-allow-origin') === 'https://orca.r45.qzz.io') {
         const { createConnection } = await import('node:net')
         await new Promise((resolve, reject) => {
           const socket = createConnection(6768, '127.0.0.1', () => { socket.destroy(); resolve() })
@@ -151,19 +153,69 @@ async function ready() {
   }
   throw Error('Machine registered but not reachable yet. Check orca-connect status and orca-connect logs.')
 }
+// The relay unlink is idempotent. On failure keep the local configuration
+// and ledger so the operator can retry even after DNS has been removed.
+async function cleanupLocal() {
+  const { execFileSync } = await import('node:child_process')
+  const { DatabaseSync } = await import('node:sqlite')
+  const env = parseEnv(await read('agent.env'))
+  execFileSync('systemctl',['--user','stop','orca-connect.service'],{stdio:'inherit'})
+  const db = new DatabaseSync(file('sessions.sqlite'))
+  const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r=>r.name))
+  const call = args => JSON.parse(execFileSync(env.ORCA_CLI,[...args,'--json'],{timeout:20000})).result
+  try {
+    if (tables.has('remote_hosts')) {
+      const environments = call(['environment','list']).environments
+      for (const {env:id} of db.prepare('SELECT env FROM remote_hosts').all()) {
+        if (environments.some(e => e.id === id)) call(['environment','rm','--environment',id])
+        db.prepare('DELETE FROM remote_hosts WHERE env=?').run(id)
+      }
+    }
+    const devices = call(['pair','devices']).devices
+    for (const [table,column] of [['incoming_hosts','device'],['sessions','deviceId'],['revocations','device']]) {
+      if (!tables.has(table)) continue
+      for (const {id} of db.prepare(`SELECT ${column} AS id FROM ${table}`).all()) {
+        if (devices.some(d => d.deviceId === id)) {
+          call(['pair','revoke',id])
+          devices.splice(devices.findIndex(d => d.deviceId === id),1)
+        }
+        db.prepare(`DELETE FROM ${table} WHERE ${column}=?`).run(id)
+      }
+    }
+  } finally { db.close() }
+}
 async function unlink() {
   const id = await read('id')
   if (!id) throw Error('This machine has no local ID')
   await request('unlink', id.trim())
+  await cleanupLocal()
   await rm(file('agent.env'), { force: true })
   await rm(file('tunnel'), { force: true })
   console.log('Unlinked this machine.')
 }
 try {
   const command = process.argv[2]
-  if (process.argv.length !== 3 || !['login', 'link', 'unlink', 'connect', 'ready'].includes(command)) throw Error('Usage: cli.mjs <login|link|unlink>')
   await init()
-  await ({ login, link, unlink, connect, ready })[command]()
+  if (['list','allow','revoke','rename','sync'].includes(command)) {
+    const value = process.argv[3]
+    if (process.argv.length !== (['list','sync'].includes(command) ? 3 : 4)) throw Error('Expected list, sync, allow <ID>, revoke <ID> or rename <name>')
+    const raw = await read('agent.env')
+    if (!raw) throw Error('Link this machine first')
+    const env = parseEnv(raw)
+    const rows = await registry(env,command === 'sync' ? 'list' : command,value)
+    for (const row of rows) {
+      const state = row.id === env.MACHINE_ID ? 'local' : row.allowed ? row.incoming ? 'approved' : 'waiting' : row.incoming ? 'requested' : 'pending'
+      console.log(row.id, row.online ? 'online ' : 'offline', state.padEnd(10), row.name.replace(/[^a-zA-Z0-9_.-]/g,'-'))
+    }
+    if (command !== 'list') {
+      const { execFileSync } = await import('node:child_process')
+      try { execFileSync('systemctl',['--user','kill','--kill-whom=main','--signal=SIGUSR2','orca-connect.service'],{stdio:'ignore'}) }
+      catch { console.warn('Run the updated gateway for automatic synchronization.') }
+    }
+  } else {
+    if (process.argv.length !== 3 || !['login','link','unlink','connect','ready'].includes(command)) throw Error('Invalid command')
+    await ({ login, link, unlink, connect, ready })[command]()
+  }
 } catch (err) {
   console.error(`orca-connect: ${err.message}`)
   process.exitCode = 1

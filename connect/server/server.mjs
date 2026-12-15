@@ -1,3 +1,4 @@
+import { initPeers, peerRequest } from "./peers.mjs"
 import { createClerkClient } from '@clerk/backend'
 import { provision, unlink } from './provision.mjs'
 import http from 'node:http'
@@ -14,6 +15,7 @@ for (const value of [WEB_ORIGIN, CONNECT_ORIGIN]) {
   if (new URL(value).origin !== value || !value.startsWith('https://')) throw new Error('Origins must be HTTPS origins without a trailing slash')
 }
 const pool = new pg.Pool({ connectionString: DATABASE_URL })
+await initPeers(pool)
 const clerk = createClerkClient({secretKey: process.env.CLERK_SECRET_KEY, publishableKey: process.env.CLERK_PUBLISHABLE_KEY})
 const logins = new Map()
 const sessionAge = 90 * 24 * 60 * 60
@@ -67,6 +69,11 @@ const server = http.createServer(async (req, res) => {
       if (origin !== WEB_ORIGIN) return reply(res, 403, { error: 'Forbidden' })
       res.writeHead(204, { 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' })
       return res.end()
+    }
+    if (req.method === 'POST' && url.pathname === '/peers') {
+      if (origin || !req.headers.authorization?.startsWith('Bearer ')) return reply(res, 403, {})
+      return await peerRequest(pool, OWNER_ID, req.headers.authorization.slice(7), await bodyJson(req),
+        (status, data) => reply(res, status, data))
     }
     if (req.method === 'POST' && ['/link', '/unlink'].includes(url.pathname)) {
       if (origin || !req.headers.authorization?.startsWith('Bearer ')) return reply(res, 401, {})
@@ -125,6 +132,21 @@ const server = http.createServer(async (req, res) => {
       if (sessionId) await pool.query('DELETE FROM browser_sessions WHERE token_hash = $1', [digest(sessionId)])
       res.setHeader('Set-Cookie', cookie('orca_session', '', 0))
       return reply(res, 200, { ok: true })
+    }
+    if (req.method === 'GET' && ['/account','/catalog'].includes(url.pathname)) {
+      if (origin !== WEB_ORIGIN || !sessionId) return reply(res,401,{})
+      const session = await pool.query('SELECT 1 FROM browser_sessions WHERE token_hash=$1 AND owner_id=$2 AND expires_at>now()', [digest(sessionId),OWNER_ID])
+      if (!session.rowCount) return reply(res,401,{})
+      if (url.pathname === '/catalog') {
+        const result = await pool.query('SELECT id,name,origin FROM machines WHERE owner_id=$1 AND dns_record_id IS NOT NULL ORDER BY id',[OWNER_ID])
+        return reply(res,200,result.rows)
+      }
+      const user = await clerk.users.getUser(OWNER_ID)
+      return reply(res,200,{
+        name: [user.firstName,user.lastName].filter(Boolean).join(' ') || user.username || 'T3 Connect',
+        email: user.primaryEmailAddress?.emailAddress || '',
+        image: user.imageUrl
+      })
     }
     if ((req.method === 'GET' && url.pathname === '/machines') || (req.method === 'POST' && url.pathname === '/ticket')) {
       if (origin !== WEB_ORIGIN) return reply(res, 403, { error: 'Forbidden' })

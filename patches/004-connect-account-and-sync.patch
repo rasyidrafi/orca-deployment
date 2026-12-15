@@ -1,0 +1,403 @@
+diff --git a/src/renderer/src/components/artifacts/ArtifactsPage.tsx b/src/renderer/src/components/artifacts/ArtifactsPage.tsx
+index 6dad022..28baea6 100644
+--- a/src/renderer/src/components/artifacts/ArtifactsPage.tsx
++++ b/src/renderer/src/components/artifacts/ArtifactsPage.tsx
+@@ -1,3 +1,4 @@
++import { ConnectArtifacts } from '@/components/settings/accounts/orca/ConnectAccount'
+ import { useEffect, useId, useRef, useState } from 'react'
+ import { useAppStore } from '@/store'
+ import { useTranslate } from '@/i18n/use-translate'
+@@ -154,7 +155,7 @@ export default function ArtifactsPage(): React.JSX.Element {
+           ) : null
+         }
+       />
+-      {!signedIn ? (
++      {'orcaConnect' in window ? <ConnectArtifacts open={openAccountSettings} /> : !signedIn ? (
+         <>
+           {errorNotice}
+           <ArtifactsPageAuthState
+diff --git a/src/renderer/src/components/settings/accounts/orca/ConnectAccount.tsx b/src/renderer/src/components/settings/accounts/orca/ConnectAccount.tsx
+new file mode 100644
+index 0000000..0eca344
+--- /dev/null
++++ b/src/renderer/src/components/settings/accounts/orca/ConnectAccount.tsx
+@@ -0,0 +1,140 @@
++import { useEffect, useState } from 'react'
++import {
++  ChevronsUpDown,
++  CircleUserRound,
++  ExternalLink,
++  Files,
++  LogOut,
++  Settings
++} from 'lucide-react'
++import { Button } from '@/components/ui/button'
++import {
++  DropdownMenu,
++  DropdownMenuContent,
++  DropdownMenuItem,
++  DropdownMenuSeparator,
++  DropdownMenuTrigger
++} from '@/components/ui/dropdown-menu'
++
++type Profile = { name: string; email: string; image: string }
++type Connect = { profile(): Promise<Profile>; signOut(): Promise<void> }
++const profileUrl = 'https://accounts.t3.r45.qzz.io/user'
++let pending: Promise<Profile> | undefined
++
++export function ConnectAccount({
++  compact = false
++}: {
++  compact?: boolean
++}): React.JSX.Element | null {
++  const connect = (window as Window & { orcaConnect?: Connect }).orcaConnect
++  const [user, setUser] = useState<Profile | null>(null)
++  const [failed, setFailed] = useState(false)
++  useEffect(() => {
++    if (!connect) return
++    let mounted = true
++    const load = () => {
++      pending ??= connect.profile().finally(() => {
++        pending = undefined
++      })
++      void pending
++        .then((value) => {
++          if (mounted) {
++            setUser(value)
++            setFailed(false)
++          }
++        })
++        .catch(() => {
++          if (mounted) setFailed(true)
++        })
++    }
++    load()
++    window.addEventListener('focus', load)
++    return () => {
++      mounted = false
++      window.removeEventListener('focus', load)
++    }
++  }, [connect])
++  if (!connect) return null
++  const identity = (
++    <div className="flex min-w-0 flex-1 items-center gap-3 text-left">
++      {user?.image ? (
++        <img
++          src={user.image}
++          alt=""
++          referrerPolicy="no-referrer"
++          className="size-8 shrink-0 rounded-full"
++        />
++      ) : (
++        <CircleUserRound className="size-7 shrink-0 text-muted-foreground" />
++      )}
++      <div className="min-w-0">
++        <div className="truncate text-sm font-medium">{user?.name || 'T3 Connect'}</div>
++        <div className="truncate text-xs text-muted-foreground">
++          {user?.email || (failed ? 'Profile unavailable' : 'Loading profile…')}
++        </div>
++      </div>
++    </div>
++  )
++  if (!compact)
++    return (
++      <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-4">
++        {identity}
++        <Button
++          variant="outline"
++          size="sm"
++          onClick={() => window.open(profileUrl, '_blank', 'noopener,noreferrer')}
++        >
++          Manage account <ExternalLink className="size-4" />
++        </Button>
++        <Button variant="ghost" size="sm" onClick={() => void connect.signOut()}>
++          Sign out
++        </Button>
++      </div>
++    )
++  return (
++    <DropdownMenu>
++      <DropdownMenuTrigger asChild>
++        <button
++          type="button"
++          aria-label="T3 Connect account"
++          className="mt-2 flex w-full items-center gap-2 rounded-lg px-2 py-2 hover:bg-accent"
++        >
++          {identity}
++          <ChevronsUpDown className="size-4 text-muted-foreground" />
++        </button>
++      </DropdownMenuTrigger>
++      <DropdownMenuContent side="top" align="start" className="w-72 max-w-[90vw]">
++        <div className="p-3">{identity}</div>
++        <DropdownMenuSeparator />
++        <DropdownMenuItem onSelect={() => window.open(profileUrl, '_blank', 'noopener,noreferrer')}>
++          <Settings /> Manage account
++        </DropdownMenuItem>
++        <DropdownMenuItem onSelect={() => void connect.signOut()}>
++          <LogOut /> Sign out of Orca Connect
++        </DropdownMenuItem>
++        <DropdownMenuSeparator />
++        <div className="py-2 text-center text-xs text-muted-foreground">
++          T3 Connect · Secured by Clerk
++        </div>
++      </DropdownMenuContent>
++    </DropdownMenu>
++  )
++}
++
++export function ConnectArtifacts({ open }: { open?: () => void }): React.JSX.Element {
++  return (
++    <div className="flex min-h-72 flex-1 flex-col items-center justify-center gap-3 px-5 py-5 text-center">
++      <Files className="size-8 text-muted-foreground" />
++      <h2 className="text-sm font-semibold">Artifact sharing is unavailable</h2>
++      <p className="max-w-sm text-sm text-muted-foreground">
++        You’re signed in with T3 Connect. This server doesn’t support artifact uploads or public
++        links yet.
++      </p>
++      {open && (
++        <Button variant="outline" onClick={open}>
++          Open account settings
++        </Button>
++      )}
++    </div>
++  )
++}
+diff --git a/src/renderer/src/components/settings/artifacts/ArtifactsSettingsPane.tsx b/src/renderer/src/components/settings/artifacts/ArtifactsSettingsPane.tsx
+index 73ba4c6..ef492c3 100644
+--- a/src/renderer/src/components/settings/artifacts/ArtifactsSettingsPane.tsx
++++ b/src/renderer/src/components/settings/artifacts/ArtifactsSettingsPane.tsx
+@@ -1,3 +1,4 @@
++import { ConnectArtifacts } from '@/components/settings/accounts/orca/ConnectAccount'
+ import { ArrowRight, Files } from 'lucide-react'
+ import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
+ import { Button } from '@/components/ui/button'
+@@ -149,6 +150,7 @@ export function ArtifactsSettingsPane({
+     }
+   ]
+
++  if ('orcaConnect' in window) return <ConnectArtifacts />
+   return (
+     <div className="space-y-10">
+       <SettingsGroup>
+diff --git a/src/renderer/src/components/settings/navigation/SettingsSidebarFooter.tsx b/src/renderer/src/components/settings/navigation/SettingsSidebarFooter.tsx
+index 6137ad3..f91cd7d 100644
+--- a/src/renderer/src/components/settings/navigation/SettingsSidebarFooter.tsx
++++ b/src/renderer/src/components/settings/navigation/SettingsSidebarFooter.tsx
+@@ -1,3 +1,4 @@
++import { ConnectAccount } from '@/components/settings/accounts/orca/ConnectAccount'
+ import { Folders } from 'lucide-react'
+ import { PROJECT_SETTINGS_SECTION_ID } from './settings-navigation-types'
+ import { useTranslate } from '@/i18n/use-translate'
+@@ -72,6 +73,7 @@ export function SettingsSidebarFooter({
+           </span>
+         </button>
+       ) : null}
++      <ConnectAccount compact />
+     </div>
+   )
+ }
+diff --git a/src/renderer/src/components/settings/navigation/settings-navigation-capability-sections.ts b/src/renderer/src/components/settings/navigation/settings-navigation-capability-sections.ts
+index 398035e..6f2eec5 100644
+--- a/src/renderer/src/components/settings/navigation/settings-navigation-capability-sections.ts
++++ b/src/renderer/src/components/settings/navigation/settings-navigation-capability-sections.ts
+@@ -158,7 +158,12 @@ export function buildSetupSettingsSections(
+ ): SettingsNavSection[] {
+   const showDesktopOnlySettings = !isWebClient
+   return [
+-    ...(showDesktopOnlySettings
++    ...(typeof window !== 'undefined' && 'orcaConnect' in window
++      ? [{
++          id: 'orca-account', title: 'T3 Connect', description: 'Manage your account and sign-in settings.',
++          icon: CircleUserRound, searchEntries: [], group: 'setup' as const
++        }]
++      : showDesktopOnlySettings
+       ? [
+           {
+             id: 'orca-account',
+diff --git a/src/renderer/src/components/settings/page/settings-setup-workflow-section-renderers.tsx b/src/renderer/src/components/settings/page/settings-setup-workflow-section-renderers.tsx
+index 72b8bd3..7d288db 100644
+--- a/src/renderer/src/components/settings/page/settings-setup-workflow-section-renderers.tsx
++++ b/src/renderer/src/components/settings/page/settings-setup-workflow-section-renderers.tsx
+@@ -1,3 +1,4 @@
++import { ConnectAccount } from '@/components/settings/accounts/orca/ConnectAccount'
+ import { useAppStore } from '@/store'
+ import { SharedLinksSettingsPane } from '../bots/SharedLinksSettingsPane'
+ import { SessionHistorySettingsPane } from '../session-history/SessionHistorySettingsPane'
+@@ -25,6 +26,12 @@ export function renderOrcaAccountSettingsSection(
+   t: Translate = translate
+ ): React.JSX.Element | null {
+   const { model, navigation, view } = context
++  if ('orcaConnect' in window) return (
++    <SettingsSection id="orca-account" title="T3 Connect" description="Manage your account and sign-in settings."
++      searchEntries={navigation.getSectionSearchEntries('orca-account')}>
++      {view.isSectionMounted('orca-account') && <ConnectAccount />}
++    </SettingsSection>
++  )
+   const serverName = getSettingsHostServerName(model, t)
+   return model.showDesktopOnlySettings ? (
+     <SettingsSection
+@@ -216,8 +223,8 @@ export function renderArtifactsSettingsSection(
+     <SettingsSection
+       id="artifacts"
+       title={t('auto.components.settings.artifacts.title', 'Artifacts')}
+-      badge="Beta"
+-      description={t(
++      badge={'orcaConnect' in window ? undefined : 'Beta'}
++      description={'orcaConnect' in window ? 'Artifact publishing is not enabled for this deployment.' : t(
+         'auto.components.settings.artifacts.description',
+         'Share HTML and Markdown files with your team and manage their public links.'
+       )}
+diff --git a/src/renderer/src/components/settings/runtime-environments/catalog/RuntimeEnvironmentsPane.tsx b/src/renderer/src/components/settings/runtime-environments/catalog/RuntimeEnvironmentsPane.tsx
+index a536a0b..e4234ec 100644
+--- a/src/renderer/src/components/settings/runtime-environments/catalog/RuntimeEnvironmentsPane.tsx
++++ b/src/renderer/src/components/settings/runtime-environments/catalog/RuntimeEnvironmentsPane.tsx
+@@ -207,11 +207,6 @@ export function RuntimeEnvironmentsPane({
+       {/* Default-host deep links land on the list, where each row's menu changes the default. */}
+       <div data-settings-section="default-runtime" className="scroll-mt-8 space-y-2">
+         <RuntimeServerListHeader />
+-        {'orcaConnect' in window && (
+-          <button type="button" className="text-xs text-muted-foreground hover:underline"
+-            onClick={() => (window.orcaConnect as { signOut(): void }).signOut()}>
+-            Sign out of Orca Connect
+-          </button>)}
+         <RuntimeServerList
+           environments={environments}
+           detailsByEnvironmentId={detailsByEnvironmentId}
+diff --git a/src/renderer/src/web/main.tsx b/src/renderer/src/web/main.tsx
+index c12b64e..2ca53b8 100644
+--- a/src/renderer/src/web/main.tsx
++++ b/src/renderer/src/web/main.tsx
+@@ -1,3 +1,6 @@
++import { refreshRuntimeEnvironmentCatalog } from '../runtime/rpc/environment-revisions/runtime-environment-pairing-refresh'
++import { closeEnvironmentClient } from './runtime/client/web-runtime-session'
++import { managedEnvironments } from './pairing/web-runtime-environment'
+ import '../assets/renderer.css'
+
+ import { Suspense, useMemo, useState } from 'react'
+@@ -114,6 +117,15 @@ void initWebDeviceKeySupport()
+   .catch((error: unknown) => console.warn('[web] Device key probe failed', error))
+   .finally(() => {
+     initializeManagedEnvironments()
++    window.addEventListener('orca-connect-catalog', () => {
++      const previous = new Map(managedEnvironments)
++      initializeManagedEnvironments()
++      for (const [id, env] of previous) {
++        const current = managedEnvironments.get(id)
++        if (!current || current.pairingRevision !== env.pairingRevision) closeEnvironmentClient(id)
++      }
++      void refreshRuntimeEnvironmentCatalog()
++    })
+     ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
+       <I18nProvider>
+         <WebRootBoundary />
+diff --git a/src/renderer/src/web/pairing/web-runtime-environment.ts b/src/renderer/src/web/pairing/web-runtime-environment.ts
+index 3b21b5c..33e37e0 100644
+--- a/src/renderer/src/web/pairing/web-runtime-environment.ts
++++ b/src/renderer/src/web/pairing/web-runtime-environment.ts
+@@ -51,10 +51,17 @@ function managedMachines(): ManagedMachine[] | null {
+   return Array.isArray(connect?.machines) ? connect.machines : null
+ }
+
++let previousMachineIds = new Set<string>()
++
+ export function initializeManagedEnvironments(): void {
+   const machines = managedMachines()
+   if (!machines) return
++  const previous = new Map(managedEnvironments)
+   managedEnvironments.clear()
++  for (const [id, env] of previous) {
++    if (env.sessionOnly && !previousMachineIds.has(id)) managedEnvironments.set(id, env)
++  }
++  previousMachineIds = new Set(machines.map(machine => 'web-' + machine.id))
+   const manualPrefix = ENVIRONMENT_STORAGE_KEY + '.manual.'
+   for (const key of Object.keys(window.localStorage)) {
+     if (!key.startsWith(manualPrefix)) continue
+@@ -63,7 +70,7 @@ export function initializeManagedEnvironments(): void {
+   }
+   for (const machine of machines) {
+     const id = `web-${machine.id}`
+-    const candidate = readEnvironment(managedStorageKey(id))
++    const candidate = previous.get(id) ?? readEnvironment(managedStorageKey(id))
+     const stored = candidate?.id === id ? candidate : null
+     if (machine.pairingUrl) {
+       const offer = parseWebPairingInput(machine.pairingUrl)
+@@ -84,7 +91,7 @@ export function initializeManagedEnvironments(): void {
+       }
+       saveStoredWebRuntimeEnvironment(environment)
+     } else if (stored?.id === id) {
+-      managedEnvironments.set(id, stored)
++      managedEnvironments.set(id, { ...stored, name: machine.name })
+     }
+   }
+ }
+diff --git a/src/renderer/src/web/preload-api/app/web-orca-profiles-api.ts b/src/renderer/src/web/preload-api/app/web-orca-profiles-api.ts
+index 55493eb..af7ec7f 100644
+--- a/src/renderer/src/web/preload-api/app/web-orca-profiles-api.ts
++++ b/src/renderer/src/web/preload-api/app/web-orca-profiles-api.ts
+@@ -6,13 +6,20 @@ import {
+ import { noopUnsubscribe } from '../web-storage'
+
+ export function createWebOrcaProfilesApi(): Partial<PreloadApi> {
++  const connect = (window as Window & { orcaConnect?: { signOut(): Promise<void> } }).orcaConnect
++  // Account management is delegated to Clerk. Keep Orca Cloud capabilities off.
++  const manage = () => {
++    if (connect) window.open('https://accounts.t3.r45.qzz.io/user', '_blank', 'noopener,noreferrer')
++  }
+   const webOrcaProfileAuthStatus = () =>
+     Promise.resolve({
+       activeProfileId: DEFAULT_LOCAL_ORCA_PROFILE_ID,
+       configured: false,
+       state: 'unconfigured' as const,
+       persistence: 'none' as const,
+-      setupMessage: 'Orca Cloud sign-in is not available in the browser fallback.'
++      setupMessage: connect
++        ? 'T3 Connect manages your account. Orca Cloud services are unavailable.'
++        : 'Orca Cloud sign-in is not available in the browser fallback.'
+     })
+   return {
+     orcaProfiles: {
+@@ -45,27 +52,33 @@ export function createWebOrcaProfilesApi(): Partial<PreloadApi> {
+           duplicateRepoId: args.repoId
+         }),
+       findProjectProfiles: async () => ({ projects: [] }),
+-      connectCurrent: async () => ({
+-        status: 'unconfigured',
+-        auth: await webOrcaProfileAuthStatus()
+-      }),
++      connectCurrent: async () => {
++        manage()
++        return { status: 'unconfigured', auth: await webOrcaProfileAuthStatus() }
++      },
+       signInProgress: async () => null,
+       cancelSignIn: async () => {},
+       refreshAuth: async () => ({
+         status: 'unconfigured',
+         auth: await webOrcaProfileAuthStatus()
+       }),
+-      signOutCurrent: async () => ({
+-        status: 'signed-out',
+-        auth: await webOrcaProfileAuthStatus(),
+-        activeProfileId: DEFAULT_LOCAL_ORCA_PROFILE_ID,
+-        profiles: [createDefaultLocalOrcaProfile(0)]
+-      }),
++      signOutCurrent: async () => {
++        if (connect) await connect.signOut()
++        return {
++          status: 'signed-out',
++          auth: await webOrcaProfileAuthStatus(),
++          activeProfileId: DEFAULT_LOCAL_ORCA_PROFILE_ID,
++          profiles: [createDefaultLocalOrcaProfile(0)]
++        }
++      },
+       selectOrg: async () => ({
+         status: 'unconfigured',
+         auth: await webOrcaProfileAuthStatus()
+       }),
+-      openCloudConsole: async () => ({ status: 'unconfigured' }),
++      openCloudConsole: async () => {
++        manage()
++        return { status: 'unconfigured' }
++      },
+       accountDeletionPreview: async () => ({ status: 'unconfigured' }),
+       accountDeletionStart: async () => ({
+         status: 'failed',

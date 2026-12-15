@@ -29,7 +29,10 @@ publishes on pushes to master. See [Pages Git integration](https://developers.cl
 
 Use [the production client](https://orca.r45.qzz.io/) for Google sign-in.
 Sign-in pairs the browser with all linked machines concurrently. Open Settings → Remote Orca Servers
-to see the paired hosts or sign out. Manual pairing is also available.
+to see the paired hosts. Settings → T3 Connect shows the signed-in account.
+The sidebar account menu opens Clerk’s hosted profile in a new tab or signs
+out of Orca Connect. This leaves the shared Google and Clerk sessions intact.
+Artifact publishing is a placeholder until the self-hosted backend exists. Manual pairing is also available.
 Browser sessions expire after 90 days of inactivity. Opening the workspace
 renews the relay and linked machine cookies. An active tab also renews them
 on interaction once a day. The relay stores session hashes in PostgreSQL.
@@ -70,7 +73,7 @@ The package includes the matching official Orca server, its Node runtime,
 cloudflared and the gateway. It creates three systemd user services and tries
 to enable lingering for startup at boot. If your host requires administrator
 approval, run `sudo loginctl enable-linger "$USER"`. No inbound firewall rules
-are needed. Ports 6768 and 6770 must be free on loopback.
+are needed. Ports 6768, 6770 and 6771 must be free on loopback.
 
 Add `~/.local/bin` to PATH for short commands. Use `orca-connect status`,
 `logs`, `start`, `stop`, `restart` or `unlink`. Reinstall and run
@@ -79,6 +82,47 @@ data live outside the versioned install. The installer preserves existing
 `orca` and `orca-ide` commands and refuses to replace a legacy connector.
 The bundled CLI always lives at
 `~/.local/share/orca-connect/current/server/bin/orca-ide`.
+
+### Cross-machine orchestration (v1.1.0)
+
+Run the installer and launcher above on each host, including existing v1.0
+machines. Use the same configured owner account. The machine ID is retained.
+The web catalog refreshes every 20 seconds while visible and on tab return.
+The gateway synchronizes every 12 seconds. Use `orca-connect list` for the
+latest registry and gateway heartbeat status.
+
+Treat approval as full access to the other Linux user's projects, credentials
+and shell. Verify the full ID on each machine. Both machines must approve.
+
+```bash
+# On Bull
+orca-connect list
+orca-connect allow <VPS-ID>
+
+# On the VPS
+orca-connect list
+orca-connect allow <BULL-ID>
+
+# On either machine
+orca-connect sync
+orca-ide host list
+orca-ide project setups --environment <name-from-host-list>
+```
+
+Use the listed environment name with native `orchestration worker-start --on`
+from an Orca coordinator. Both sides can coordinate. The project and agent
+must be available on the selected worker host. The connector does not copy
+repositories or provider sign-ins. Peer entries use `connect-<name>-<short-id>`.
+Use `orca-connect rename <name>` to change the local registry name. Renaming
+recreates the remote environment, so finish active dispatches first.
+
+Run `orca-connect revoke <peer-ID>` on either side to clear both grants.
+Unlink removes all grants for that machine. The gateway drops peer sockets
+when it sees revocation or its 45-second lease expires. Revoking access does
+not terminate work already running on another computer. Registry discovery
+does not expose pairing credentials. The local bridge on 127.0.0.1:6771
+forwards native encrypted WebSockets with short-lived, single-use proofs.
+Keep host clocks synchronized. The relay and its database are trusted.
 
 ### Build the Linux release
 
@@ -93,6 +137,13 @@ docker run --rm --network none -e HOME=/tmp/orca-test \
   -v "$PWD/dist/connect-release:/release:ro" \
   -v "$PWD/connect/release/smoke.sh:/smoke:ro" debian:bookworm-slim bash /smoke
 ```
+
+Test discovery, registration, two-way native worker placement and revocation
+on a disposable Docker network. Extract the AMD64 tarball to a temporary
+directory and set `TEST_PACKAGE` to its absolute path before running
+`connect/tests/peers.sh`. The test uses real Orca servers with a placeholder
+agent and replaces Cloudflare transport with isolated container networking.
+Run `node --test connect/tests/web.test.mjs` for browser catalog regressions.
 
 ### Manual setup from source
 

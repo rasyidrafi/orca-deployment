@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-version=1.0.0
+version=1.1.0
 orca=1.4.310
 tunnel=2026.12.0
 out="$PWD/../../dist/connect-release"
@@ -38,7 +38,7 @@ for arch in amd64 arm64; do
   tar xzf "$work/$server" --strip-components=1 -C "$dir/server"
   (cd "$dir" && ln -s server/runtimes/*/bin/node node && test -x node)
   install -m755 "$work/$cloud" "$dir/cloudflared"
-  cp "$work/cloudflared-LICENSE" ../agent/{cli,server}.mjs "$dir/"
+  cp "$work/cloudflared-LICENSE" ../agent/{cli,server,peers,registry}.mjs ../agent/pair-input.cjs "$dir/"
   install -m755 orca-connect "$dir/orca-connect"
   echo "$version" > "$dir/VERSION"
   tar --sort=name --owner=0 --group=0 --mtime=@0 -C "$dir" -cf - . | gzip -1n > "$out/orca-connect-linux-$arch.tar.gz"

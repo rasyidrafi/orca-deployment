@@ -1,3 +1,4 @@
+import { startPeers } from './peers.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -62,14 +63,26 @@ function verify(ticket) {
   used.set(data.nonce, data.exp)
   return true
 }
+db.exec('CREATE TABLE IF NOT EXISTS revocations (device TEXT PRIMARY KEY)')
+const revoking = new Set()
 async function revokeDevice(deviceId) {
+  db.prepare('INSERT OR IGNORE INTO revocations VALUES (?)').run(deviceId)
+  if (revoking.has(deviceId)) return false
+  revoking.add(deviceId)
   for (const s of sessions.values()) if (s.deviceId === deviceId) forget(s)
   try { await run(ORCA_CLI, ['pair', 'revoke', deviceId, '--json'], { timeout: 15000 }) }
-  catch { console.error('Orca device revocation failed'); return false }
+  catch (error) {
+    if (!/device_not_found|No device or access link has that ID/.test(error.stdout + error.stderr)) {
+      console.error('Device revocation pending retry')
+      return false
+    }
+  } finally { revoking.delete(deviceId) }
+  db.prepare('DELETE FROM revocations WHERE device=?').run(deviceId)
   return true
 }
 // A 90-day timeout exceeds Node's signed 32-bit timer limit.
 function expireSessions() {
+  for (const row of db.prepare('SELECT device FROM revocations').all()) void revokeDevice(row.device)
   for (const s of sessions.values()) if (s.expires <= Date.now()) void revokeDevice(s.deviceId)
 }
 expireSessions()
@@ -80,7 +93,28 @@ async function body(req) {
   for await (const chunk of req) { size += chunk.length; if (size > 8192) throw Error('Body too large'); chunks.push(chunk) }
   return JSON.parse(Buffer.concat(chunks).toString())
 }
+// Orca rotates all unused offers of the same scope. Serialize issuance across
+// web and CLI until the previous client authenticates or its reservation expires.
+let issuing = false
+let pending
+async function issuePairing() {
+  if (issuing) return null
+  issuing = true
+  try {
+    if (pending && pending.until > Date.now()) {
+      const {stdout} = await run(ORCA_CLI,['pair','devices','--json'],{timeout:5000})
+      if (JSON.parse(stdout).result.devices.some(d => d.deviceId === pending.id && d.lastSeenAt == null)) return null
+    }
+    const {stdout} = await run(ORCA_CLI, ['pair','--rotate','--address',`wss://${machine.host}/`,'--json'],{timeout:15000})
+    const result = JSON.parse(stdout).result
+    if (!result?.available || !result.deviceId || !result.pairingUrl) throw Error('Invalid pairing response')
+    pending = {id:result.deviceId,until:Date.now()+30000}
+    return result
+  } finally { issuing = false }
+}
+const peers = startPeers({db,run,upstream,reply,revokeDevice,issuePairing})
 const server = http.createServer(async (req, res) => {
+  if (req.method === 'POST' && req.url === '/peer/pair') return peers.pair(req,res)
   if (req.headers.origin === WEB_ORIGIN) {
     res.setHeader('Access-Control-Allow-Origin', WEB_ORIGIN)
     res.setHeader('Access-Control-Allow-Credentials', 'true')
@@ -92,6 +126,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.method === 'GET' && req.url === '/session') {
     if (req.headers.origin !== WEB_ORIGIN) return reply(res, 403)
+    res.setHeader('X-Orca-Connect-Peers','1')
     return reply(res, session(req, res) ? 200 : 401)
   }
   if (req.method !== 'POST' || !['/pair', '/logout'].includes(req.url)) return reply(res, 404)
@@ -106,9 +141,8 @@ const server = http.createServer(async (req, res) => {
   try { data = await body(req) } catch { return reply(res, 400) }
   if (!verify(data?.ticket)) return reply(res, 401)
   try {
-    const { stdout } = await run(ORCA_CLI, ['pair', '--rotate', '--address', `wss://${machine.host}/`, '--json'], { timeout: 15000, maxBuffer: 1024 * 1024 })
-    const result = JSON.parse(stdout).result
-    if (!result?.available || typeof result.pairingUrl !== 'string' || typeof result.deviceId !== 'string' || !result.deviceId) throw Error('Invalid Orca pairing response')
+    const result = await issuePairing()
+    if (!result) return reply(res,409)
     const previous = session(req)
     if (previous && previous.deviceId !== result.deviceId) await revokeDevice(previous.deviceId)
     const token = randomBytes(32).toString('base64url')
@@ -122,6 +156,7 @@ const server = http.createServer(async (req, res) => {
   } catch (err) { console.error('Orca pairing failed:', err.message); return reply(res, 502) }
 })
 server.on('upgrade', (req, socket, head) => {
+  if (req.url === '/peer/socket') return peers.upgrade(req,socket,head)
   const s = session(req)
   let url
   try { url = new URL(req.url, 'http://localhost') } catch { socket.destroy(); return }
